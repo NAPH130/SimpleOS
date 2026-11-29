@@ -7,6 +7,22 @@
 #define CPU_EXCEPTION(vector, error, name) extern "C" void x86_64_exception_ ## vector();
 #include <arch/x86_64/exception_vectors.inc>
 #undef CPU_EXCEPTION
+extern "C" void x86_64_irq_0();
+extern "C" void x86_64_irq_1();
+extern "C" void x86_64_irq_2();
+extern "C" void x86_64_irq_3();
+extern "C" void x86_64_irq_4();
+extern "C" void x86_64_irq_5();
+extern "C" void x86_64_irq_6();
+extern "C" void x86_64_irq_7();
+extern "C" void x86_64_irq_8();
+extern "C" void x86_64_irq_9();
+extern "C" void x86_64_irq_10();
+extern "C" void x86_64_irq_11();
+extern "C" void x86_64_irq_12();
+extern "C" void x86_64_irq_13();
+extern "C" void x86_64_irq_14();
+extern "C" void x86_64_irq_15();
 extern "C" void x86_64_syscall_entry();
 
 namespace {
@@ -63,6 +79,17 @@ void x86_64::initialize_traps() {
                        kernel_interrupt_gate);
 #include <arch/x86_64/exception_vectors.inc>
 #undef CPU_EXCEPTION
+    // 硬件 IRQ 使用 DPL=0 的中断门，进入时由 CPU 自动清零 IF，防止嵌套中断破坏调度状态。
+    void (*const irq_handlers[X86_64_IRQ_COUNT])() = {
+        x86_64_irq_0,  x86_64_irq_1,  x86_64_irq_2,  x86_64_irq_3,
+        x86_64_irq_4,  x86_64_irq_5,  x86_64_irq_6,  x86_64_irq_7,
+        x86_64_irq_8,  x86_64_irq_9,  x86_64_irq_10, x86_64_irq_11,
+        x86_64_irq_12, x86_64_irq_13, x86_64_irq_14, x86_64_irq_15,
+    };
+    for (uint8_t irq = 0; irq < X86_64_IRQ_COUNT; ++irq) {
+        set_interrupt_gate(static_cast<uint8_t>(X86_64_VECTOR_IRQ_BASE + irq),
+                           irq_handlers[irq], 0, kernel_interrupt_gate);
+    }
     // 用户程序可以用 int 0x80 进入内核代码段，CPU 经 TSS 的 RSP0 切到内核栈。
     set_interrupt_gate(X86_64_VECTOR_SYSCALL, x86_64_syscall_entry, 0, user_interrupt_gate);
     // lidt 把表的起始地址和范围载入 IDTR，后续 CPU 通过向量号索引这张表。

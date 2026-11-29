@@ -51,7 +51,7 @@ static_assert(sizeof(gdt) / sizeof(gdt[0]) == user_data_slot + 1);
 void x86_64::initialize_segments() {
     // 普通异常门将 Ring 3 切入 Ring 0 时，CPU 从 RSP0 取内核栈顶。
     // 栈向低地址增长，所以初始栈指针设在缓冲区末尾。
-    tss.rsp[0] = reinterpret_cast<uintptr_t>(ring0_entry_stack + sizeof(ring0_entry_stack));
+    tss.rsp[0] = default_ring0_stack_top();
 
     // 硬件 IST 编号从 1 开始，数组从 0 开始，写入的是应急栈的顶部地址。
     tss.ist[X86_64_DOUBLE_FAULT_IST - 1] =
@@ -65,6 +65,14 @@ void x86_64::initialize_segments() {
     gdt[tss_slot + 1] = base >> 32;
     const TableRegister descriptor{sizeof(gdt) - 1, reinterpret_cast<uintptr_t>(gdt)};
     x86_64_load_gdt(&descriptor);
+}
+
+void x86_64::set_ring0_stack(uintptr_t stack_top) {
+    tss.rsp[0] = stack_top;
+}
+
+uintptr_t x86_64::default_ring0_stack_top() {
+    return reinterpret_cast<uintptr_t>(ring0_entry_stack + sizeof(ring0_entry_stack));
 }
 
 bool x86_64::on_double_fault_stack(const void* address) {

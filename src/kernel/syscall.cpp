@@ -1,9 +1,11 @@
 #include <abi/syscall.hpp>
 #include <arch/x86_64/paging.hpp>
+#include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/syscall.hpp>
 #include <mm/address_space.hpp>
 #include <task/process.hpp>
+#include <task/scheduler.hpp>
 
 namespace kernel::syscall {
 namespace {
@@ -66,6 +68,16 @@ void dispatch(x86_64::TrapFrame& frame) {
             return;
         case abi::syscall::release:
             frame.rax = release(frame.rdi);
+            return;
+        case abi::syscall::yield:
+            task::yield();
+            frame.rax = 0;
+            return;
+        case abi::syscall::get_pid:
+            frame.rax = task::current_pid();
+            return;
+        case abi::syscall::get_ticks:
+            frame.rax = drivers::pit::ticks();
             return;
         default:
             frame.rax = abi::syscall::not_implemented;

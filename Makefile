@@ -14,11 +14,12 @@ CXXFLAGS := -std=c++17 -Wall -Wextra -Werror -O2 -g -ffreestanding \
 # 用户自检需要复制到选定的用户虚拟地址，因此用位置无关的代码。
 USER_CXXFLAGS := $(filter-out -fno-pie -mcmodel=kernel,$(CXXFLAGS)) -fpie
 SOURCES := src/boot/limine.cpp src/kernel/main.cpp src/kernel/console.cpp src/drivers/serial.cpp \
-    src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
-    src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp src/mm/physical_frames.cpp \
-    src/mm/address_space.cpp src/mm/kernel_heap.cpp src/task/process.cpp
+    src/drivers/pic.cpp src/drivers/pit.cpp src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp \
+    src/arch/x86_64/idt.cpp src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp \
+    src/mm/physical_frames.cpp src/mm/address_space.cpp src/mm/kernel_heap.cpp \
+    src/task/process.cpp src/task/scheduler.cpp
 ASM_SOURCES := src/arch/x86_64/trap_entry.S src/arch/x86_64/gdt_load.S \
-    src/arch/x86_64/enter_user_mode.S
+    src/arch/x86_64/enter_user_mode.S src/arch/x86_64/switch_to.S
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
     $(patsubst src/%.S,$(BUILD)/%.o,$(ASM_SOURCES))
 TRAP_TESTS := ud gp pf de ss df ring3 syscall
@@ -27,11 +28,17 @@ TRAP_TEST_ELFS := $(TRAP_TESTS:%=$(BUILD)/tests/trap-%.elf)
 TRAP_TEST_ISOS := $(TRAP_TEST_ELFS:.elf=.iso)
 TRAP_TEST_TARGETS := $(addprefix test-,$(TRAP_TESTS))
 SYSCALL_USER_OBJECTS := $(BUILD)/tests/trap/syscall_user.o $(BUILD)/user/syscall.o
+SCHED_USER_OBJECTS := $(BUILD)/tests/scheduler/sched_user.o $(BUILD)/user/syscall.o
 FRAME_TEST_OBJECT := $(BUILD)/tests/mm/frames_test.o
 FRAME_TEST_ELF := $(BUILD)/tests/frames.elf
 FRAME_TEST_ISO := $(BUILD)/tests/frames.iso
+SCHED_TESTS := timer coop preempt
+SCHED_TEST_OBJECTS := $(SCHED_TESTS:%=$(BUILD)/tests/scheduler/%_test.o)
+SCHED_TEST_ELFS := $(SCHED_TESTS:%=$(BUILD)/tests/sched-%.elf)
+SCHED_TEST_ISOS := $(SCHED_TEST_ELFS:.elf=.iso)
+SCHED_TEST_TARGETS := test-timer test-sched-coop test-sched-preempt
 
-.PHONY: all build run test test-boot test-frames $(TRAP_TEST_TARGETS) clean
+.PHONY: all build run test test-boot test-frames $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
 all: build
 build: $(BUILD)/simpleos.iso
 
@@ -51,11 +58,16 @@ $(BUILD)/tests/trap/syscall_user.o: tests/trap/syscall_user.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(USER_CXXFLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/tests/scheduler/sched_user.o: tests/scheduler/sched_user.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CXXFLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/user/%.o: src/user/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(USER_CXXFLAGS) -MMD -MP -c $< -o $@
 
--include $(OBJECTS:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d) $(SYSCALL_USER_OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d)
+-include $(OBJECTS:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d) $(SYSCALL_USER_OBJECTS:.o=.d) \
+    $(SCHED_USER_OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) $(SCHED_TEST_OBJECTS:.o=.d)
 
 $(BUILD)/tests/trap/syscall_user.bin: $(SYSCALL_USER_OBJECTS) tests/trap/syscall_user.ld Makefile
 	$(LD) -nostdlib --oformat=binary -T tests/trap/syscall_user.ld $(filter %.o,$^) -o $@
@@ -63,12 +75,20 @@ $(BUILD)/tests/trap/syscall_user.bin: $(SYSCALL_USER_OBJECTS) tests/trap/syscall
 $(BUILD)/tests/trap/syscall_user_blob.o: tests/trap/syscall_user_blob.S $(BUILD)/tests/trap/syscall_user.bin
 	$(CC) -m64 -Wa,-I,$(@D) -c $< -o $@
 
+$(BUILD)/tests/scheduler/sched_user.bin: $(SCHED_USER_OBJECTS) tests/scheduler/sched_user.ld Makefile
+	$(LD) -nostdlib --oformat=binary -T tests/scheduler/sched_user.ld $(filter %.o,$^) -o $@
+
+$(BUILD)/tests/scheduler/sched_user_blob.o: tests/scheduler/sched_user_blob.S $(BUILD)/tests/scheduler/sched_user.bin
+	$(CC) -m64 -Wa,-I,$(@D) -c $< -o $@
+
 $(BUILD)/kernel.elf: $(OBJECTS)
 # 自检镜像替换 kernel_main，复用相同的设备驱动、系统调用和内存管理对象。
 $(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
 $(BUILD)/tests/trap-syscall.elf: $(BUILD)/tests/trap/syscall_user_blob.o
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
-$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(FRAME_TEST_ELF): linker.ld Makefile
+$(SCHED_TEST_ELFS): $(BUILD)/tests/sched-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/scheduler/%_test.o
+$(BUILD)/tests/sched-coop.elf $(BUILD)/tests/sched-preempt.elf: $(BUILD)/tests/scheduler/sched_user_blob.o
+$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(FRAME_TEST_ELF) $(SCHED_TEST_ELFS): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 # 拉取固定提交，避免上游分支变化导致构建行为改变。
@@ -83,7 +103,8 @@ $(LIMINE)/.ready:
 $(BUILD)/simpleos.iso: $(BUILD)/kernel.elf
 $(TRAP_TEST_ISOS): $(BUILD)/tests/trap-%.iso: $(BUILD)/tests/trap-%.elf
 $(FRAME_TEST_ISO): $(FRAME_TEST_ELF)
-$(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISO): Makefile src/boot/limine.conf $(LIMINE)/.ready
+$(SCHED_TEST_ISOS): $(BUILD)/tests/sched-%.iso: $(BUILD)/tests/sched-%.elf
+$(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS): Makefile src/boot/limine.conf $(LIMINE)/.ready
 	@mkdir -p $(@:.iso=-root)/boot/limine
 	cp $(filter %.elf,$^) $(@:.iso=-root)/boot/kernel.elf
 	cp src/boot/limine.conf $(@:.iso=-root)/boot/limine/limine.conf
@@ -100,7 +121,7 @@ $(BUILD)/tests/console_test: tests/console/console_test.cpp src/kernel/console.c
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Iinclude tests/console/console_test.cpp src/kernel/console.cpp -o $@
 
-test: $(BUILD)/tests/console_test test-boot test-frames $(TRAP_TEST_TARGETS)
+test: $(BUILD)/tests/console_test test-boot test-frames $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
 	$(BUILD)/tests/console_test
 
 test-boot: build
@@ -108,6 +129,15 @@ test-boot: build
 
 test-frames: $(FRAME_TEST_ISO)
 	sh scripts/test-boot.sh frames $(BUILD)
+
+test-timer: $(BUILD)/tests/sched-timer.iso
+	sh scripts/test-boot.sh timer $(BUILD)
+
+test-sched-coop: $(BUILD)/tests/sched-coop.iso
+	sh scripts/test-boot.sh sched-coop $(BUILD)
+
+test-sched-preempt: $(BUILD)/tests/sched-preempt.iso
+	sh scripts/test-boot.sh sched-preempt $(BUILD)
 
 $(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.iso
 	sh scripts/test-boot.sh $* $(BUILD)

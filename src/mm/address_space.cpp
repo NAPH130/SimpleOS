@@ -27,6 +27,35 @@ struct AddressSpace::Region {
 AddressSpace::AddressSpace(uintptr_t begin, uintptr_t end, uintptr_t root, Mode mode)
     : begin_(begin), end_(end), root_(root), mode_(mode) {}
 
+AddressSpace::AddressSpace(AddressSpace&& other) noexcept
+    : begin_(other.begin_), end_(other.end_), root_(other.root_),
+      mode_(other.mode_), regions_(other.regions_) {
+    other.begin_ = 0;
+    other.end_ = 0;
+    other.root_ = 0;
+    other.mode_ = Mode::invalid;
+    other.regions_ = nullptr;
+}
+
+AddressSpace& AddressSpace::operator=(AddressSpace&& other) noexcept {
+    if (this != &other) {
+        if (!destroy()) {
+            ownership_error();
+        }
+        begin_ = other.begin_;
+        end_ = other.end_;
+        root_ = other.root_;
+        mode_ = other.mode_;
+        regions_ = other.regions_;
+        other.begin_ = 0;
+        other.end_ = 0;
+        other.root_ = 0;
+        other.mode_ = Mode::invalid;
+        other.regions_ = nullptr;
+    }
+    return *this;
+}
+
 AddressSpace::~AddressSpace() {
     if (!destroy()) {
         ownership_error();

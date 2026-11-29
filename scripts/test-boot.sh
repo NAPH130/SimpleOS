@@ -17,6 +17,18 @@ case "$scenario" in
         image=$build_dir/tests/frames.iso
         log=$build_dir/tests/frames-test.log
         ;;
+    timer)
+        image=$build_dir/tests/sched-timer.iso
+        log=$build_dir/tests/sched-timer.log
+        ;;
+    sched-coop)
+        image=$build_dir/tests/sched-coop.iso
+        log=$build_dir/tests/sched-coop.log
+        ;;
+    sched-preempt)
+        image=$build_dir/tests/sched-preempt.iso
+        log=$build_dir/tests/sched-preempt.log
+        ;;
     *)
         echo "Unknown boot test: $scenario" >&2
         exit 2
@@ -91,6 +103,22 @@ if [ "$scenario" != boot ]; then
         frames)
             exception='Physical frame allocator'
             expected_logs=$(printf '[\033[32mINFO\033[0m] Kernel heap self-test passed.\r\n[\033[32mINFO\033[0m] Physical frame allocator self-test passed.\r\n')
+            ;;
+        timer)
+            exception='PIT timer'
+            expected_logs=$(printf '[\033[32mINFO\033[0m] PIT periodic timer self-test passed.\r\n')
+            ;;
+        sched-coop)
+            exception='Cooperative scheduler'
+            ud_rip=$(sed -n 's/.*#UD Invalid opcode (vector 6), error=0x0, RIP=\(0x[0-9a-f][0-9a-f]*\).*/\1/p' "$log")
+            gp_rip=$(sed -n 's/.*#GP General protection fault (vector 13), error=0x0, RIP=\(0x[0-9a-f][0-9a-f]*\).*/\1/p' "$log")
+            rip=$ud_rip
+            expected_logs=$(printf 'A1\r\nB1\r\nC_UD\r\n[\033[31mERROR\033[0m] User fault #UD Invalid opcode (vector 6), error=0x0, RIP=%s. Terminating process.\r\nD_GP\r\n[\033[31mERROR\033[0m] User fault #GP General protection fault (vector 13), error=0x0, RIP=%s. Terminating process.\r\nA2\r\nB2\r\nA3\r\nB3\r\n[\033[32mINFO\033[0m] Cooperative scheduling and user fault isolation passed.\r\n' \
+                "$ud_rip" "$gp_rip")
+            ;;
+        sched-preempt)
+            exception='Preemptive RR and MLFQ scheduler'
+            expected_logs=$(printf '[\033[32mINFO\033[0m] Preemptive Round-Robin scheduling passed.\r\n[\033[32mINFO\033[0m] MLFQ demotion and priority boost passed.\r\n[\033[32mINFO\033[0m] Multi-task physical frame reclamation passed.\r\n')
             ;;
     esac
     if [ -z "$rip" ] || [ "$(cat "$log")" != "$expected_logs" ]; then

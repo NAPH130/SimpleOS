@@ -15,7 +15,13 @@ namespace user {
 [[nodiscard]] void* sys_alloc(size_t bytes);
 [[nodiscard]] intptr_t sys_free(void* address);
 
-// TODO: 通过系统调用主动让出 CPU，等待调度器恢复执行。
+// 通过系统调用主动让出 CPU，等待调度器再次调度恢复执行。
 void sys_yield();
+
+// 查询当前进程 PID；未在受管进程上下文中运行返回 0。
+[[nodiscard]] uint32_t sys_get_pid();
+
+// 查询自定时器初始化以来的全局时钟滴答数。
+[[nodiscard]] uint64_t sys_get_ticks();
 
 }

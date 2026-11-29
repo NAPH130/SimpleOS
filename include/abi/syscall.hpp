@@ -9,6 +9,9 @@ inline constexpr uint64_t write = 1;
 inline constexpr uint64_t exit = 2;
 inline constexpr uint64_t allocate = 3;
 inline constexpr uint64_t release = 4;
+inline constexpr uint64_t yield = 5;
+inline constexpr uint64_t get_pid = 6;
+inline constexpr uint64_t get_ticks = 7;
 inline constexpr int console_fd = 1; // 当前唯一的输出目标，对应串口终端。
 
 // 返回值使用有符号整数。负值是内核和用户程序共同解释的错误码。

@@ -2,6 +2,8 @@
 #include <arch/x86_64/gdt.hpp>
 #include <arch/x86_64/trap.hpp>
 #include <arch/x86_64/vectors.h>
+#include <drivers/pic.hpp>
+#include <drivers/pit.hpp>
 #include <kernel/console.hpp>
 #include <kernel/syscall.hpp>
 #include <task/process.hpp>
@@ -26,16 +28,25 @@ static_assert(sizeof(exception_names) / sizeof(exception_names[0]) == 32);
 
 [[noreturn]] void handle_fault(const TrapFrame& frame) {
     const auto vector = static_cast<unsigned>(frame.vector);
+    const auto error = static_cast<unsigned>(frame.error_code);
+    void* const rip = reinterpret_cast<void*>(frame.rip);
+    const char* name = exception_names[vector];
     uintptr_t fault_address = 0;
+
     if (vector == X86_64_VECTOR_PAGE_FAULT) {
         // RIP 定位出错的指令，CR2 记录它试图访问的地址。
         // 后续缺页会覆盖 CR2，因此在打印前先读取它。
         asm volatile("mov %%cr2, %0" : "=r"(fault_address));
-        if ((frame.cs & 3) == 3 && task::current_address_space() != nullptr) {
+        if ((frame.cs & 3) == 3 && task::has_current_process()) {
             kprintf_log(LogLevel::ERROR, "User page fault at %p. Terminating process.\n",
                         reinterpret_cast<void*>(fault_address));
             task::exit_current(task::page_fault_status);
         }
+    } else if ((frame.cs & 3) == 3 && task::has_current_process()) {
+        // 受管用户进程触发的非法指令、越权特权指令、除零等致命异常仅终止当前进程。
+        kprintf_log(LogLevel::ERROR, "User fault %s (vector %u), error=0x%x, RIP=%p. Terminating process.\n",
+                    name, vector, error, rip);
+        task::exit_current(task::exception_exit_status(vector));
     }
 
     // CPU 保存的 CS 低两位给出异常发生前的特权级，frame 的地址给出实际使用的内核栈。
@@ -46,9 +57,6 @@ static_assert(sizeof(exception_names) / sizeof(exception_names[0]) == 32);
                     on_ring0_entry_stack(&frame, sizeof(frame)) ? "yes" : "no");
     }
 
-    const auto error = static_cast<unsigned>(frame.error_code);
-    void* const rip = reinterpret_cast<void*>(frame.rip);
-    const char* name = exception_names[vector];
     if (vector == X86_64_VECTOR_PAGE_FAULT) {
         kprintf_log(LogLevel::ERROR, "%s (vector %u), error=0x%x, RIP=%p, CR2=%p. Halting CPU.\n",
                     name, vector, error, rip, reinterpret_cast<void*>(fault_address));
@@ -62,9 +70,23 @@ static_assert(sizeof(exception_names) / sizeof(exception_names[0]) == 32);
     halt();
 }
 
+void handle_irq(uint8_t irq) {
+    // 若时钟处理触发抢占切换，切换后的任务会恢复 IF=1；因此须先向 PIC 发送 EOI。
+    drivers::pic::send_eoi(irq);
+    if (irq == 0) {
+        drivers::pit::on_irq();
+    }
+}
+
 }
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
+    if (frame->vector >= X86_64_VECTOR_IRQ_BASE
+        && frame->vector < X86_64_VECTOR_IRQ_BASE + X86_64_IRQ_COUNT) {
+        handle_irq(static_cast<uint8_t>(frame->vector - X86_64_VECTOR_IRQ_BASE));
+        return;
+    }
+
     switch (frame->vector) {
         case X86_64_VECTOR_SYSCALL:
             // sys_write 等调用把结果留在 TrapFrame 中，由公共入口恢复给用户。

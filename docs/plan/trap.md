@@ -24,13 +24,13 @@ Trap 模块负责把 CPU 异常、已配置设备的硬件中断，以及项目�
 - [x] **验证 Ring 3 的首次进入和换栈。** `make test-ring3` 在独立镜像中映射用户代码和栈，通过 `enter_user_mode()` 从 Ring 0 进入 Ring 3。测试代码压栈后触发 `#UD`，脚本核对 `CS=0x2b`、`SS=0x33`、用户栈指针、故障地址和 `on RSP0 stack=yes`。在 QEMU 中用 GDB 读取保存的 `RSP` 指向的内存，确认栈顶值为 `0x2a`。`make -j8 test` 包含此自检。 [Ring 3 自检源码](../../tests/trap/ring3_test.cpp)
 - [x] **接通 Ring 3 的 `int 0x80`。** `make test-syscall` 验证 `sys_write` 的串口输出、返回值与无效参数处理。测试程序继续在 Ring 3 运行，最后用 `sys_exit(42)` 把控制权和状态交回内核启动点。该自检已加入 `make test`。 [调用约定](../../include/abi/syscall.hpp) · [系统调用自检](../../tests/trap/syscall_user.cpp)
 - [x] **接通正常退出和用户缺页的回收。** `sys_exit` 和已启动任务的用户态 `#PF` 共用退出路径。`make test-syscall` 核对两种退出的状态、内核页表的恢复及页帧的复用。 [进程启动与退出](../../src/task/process.cpp) · [回收自检](../../tests/trap/syscall_test.cpp)
-- [ ] **扩展用户态致命异常的退出处理。** 将 `#UD` 等其他用户态致命异常接入任务退出。验收时让用户程序触发 `#UD`，确认程序退出后内核可以继续运行。
-- [ ] **接入调度恢复与 `sys_yield`。** 调度器就绪后，验证任务可以主动让权并在稍后继续执行，退出后可以切换到下一个可运行任务。
+- [x] **扩展用户态致命异常的退出处理。** 已将 `#UD`、`#GP`、`#DE`、`#SS` 等所有受管进程的用户态致命异常接入 `task::exit_current()`。`make test-sched-coop` 验证触发 `#UD` 和特权指令 `cli`（`#GP`）的两个用户进程被内核安全终止，其余进程继续完成且页帧零泄漏。 [协作自检](../../tests/scheduler/coop_test.cpp)
+- [x] **接入调度恢复与 `sys_yield`。** 已实现 `switch_to`、独立内核栈与动态 `TSS.RSP0`、协作式 `sys_yield` 及抢占式调度恢复。`make test-sched-coop` 与 `make test-sched-preempt` 均已通过并加入 `make test`。 [任务管理与调度架构](../architecture/scheduler.md)
 
 ## 3. 硬件中断与定时器
 
-- [ ] **安装 IRQ 入口并接入中断控制器。** 计划先用传统 PIC 和 PIT。将 IRQ 映射到 CPU 异常区间以外的向量，只开放已安装处理程序的 IRQ。Trap 按向量调用设备处理函数，设备确认和中断结束通知（EOI）由相应的驱动或控制器代码处理。
-- [ ] **验证周期中断和重复返回。** 完成 IRQ 配置后执行 `sti`，让内核在允许中断唤醒的循环中等待。PIT 处理函数先增加 `ticks`。验收时确认 `ticks` 能持续增长，普通内核代码仍能在中断返回后执行。调度阶段再把时钟事件交给调度器。
+- [x] **安装 IRQ 入口并接入中断控制器。** 已在 `trap_entry.S` 与 `idt.cpp` 安装向量 `32–47` 的 16 路 IRQ 中断门，实现 8259A PIC 重映射与屏蔽控制（`src/drivers/pic.cpp`）及 8254 PIT 周期时钟（`src/drivers/pit.cpp`），在 `trap.cpp` 中遵循先发送 EOI 再调用设备/调度处理的顺序。
+- [x] **验证周期中断和重复返回。** `make test-timer` 配置 100 Hz PIT 并在 `sti`/`hlt` 循环中等待 10 次以上滴答，确认 `ticks` 持续增长且内核代码正常恢复；`make test-sched-preempt` 进一步验证由 PIT 驱动的 RR 与 MLFQ 抢占式调度。 [定时器自检](../../tests/scheduler/timer_test.cpp) · [抢占与 MLFQ 自检](../../tests/scheduler/preempt_test.cpp)
 
 ## 维护与验收
 

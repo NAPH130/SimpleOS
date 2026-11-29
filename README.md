@@ -4,15 +4,15 @@ SimpleOS 是一个面向操作系统课程实践的 x86_64 教学内核，使用
 
 ## 当前状态
 
-当前使用 Limine 在 QEMU BIOS 环境启动，通过 COM1 串口显示字符画和分级日志。内核支持 `int3` 断点返回、缺页诊断、双重故障应急栈、物理页帧分配和内核堆。内核可以在独立页表中逐个启动用户程序。程序可通过系统调用输出和申请内存，正常退出或发生缺页后由内核回收地址空间。 [内核架构](docs/architecture/overview.md) · [QEMU 验收命令](docs/guides/getting-started.md)
+当前使用 Limine 在 QEMU BIOS 环境启动，通过 COM1 串口显示字符画和分级日志。内核支持完整 CPU 异常诊断与 `#DF` 应急栈、8259A PIC 与 8254 PIT 周期时钟中断、物理页帧位图分配、内核堆、独立 4/5 级用户页表，以及支持协作式 `sys_yield`、抢占式时间片轮转（RR）和 3 级多级反馈队列（MLFQ，含防饥饿提升）的多任务调度。用户进程正常退出或触发致命异常后由内核安全回收全部地址空间与内核栈。 [内核架构](docs/architecture/overview.md) · [任务与调度](docs/architecture/scheduler.md) · [QEMU 验收命令](docs/guides/getting-started.md)
 
 ## 快速启动
 
 在 x86_64 的 WSL Ubuntu 中安装依赖，然后在仓库根目录运行以下命令。 [依赖安装与验证指南](docs/guides/getting-started.md)
 
 ```bash
-make run    # 构建启动镜像并启动 QEMU
-make test   # 检查控制台输出和 QEMU 启动
+make run       # 构建启动镜像并启动 QEMU
+make -j8 test  # 并行运行全部 QEMU 自检与宿主机控制台测试（也可直接 make test）
 ```
 
 首次生成镜像需要联网获取固定版本的 Limine。看到 `after int3` 表示断点自检已返回。运行 `make run` 时按 `Ctrl+C` 退出 QEMU，再运行测试。
@@ -32,5 +32,7 @@ build/     本地生成的镜像、日志及引导器缓存
 
 - 文档目录与维护方式。 [开发文档索引](docs/README.md)
 - CPU 异常的触发条件、处理流程和诊断字段。 [Trap 功能介绍](docs/architecture/trap.md)
+- 物理页帧位图分配器、HHDM 直接映射与内核堆实现。 [内存管理架构](docs/architecture/memory.md)
 - 用户页怎样动态分配、写入页表和回收。 [动态用户页映射](docs/architecture/user-paging.md)
-- 接下来的阶段目标和模块待办。 [开发路线](docs/plan/roadmap.md) · [Trap 开发计划](docs/plan/trap.md)
+- 多任务 PCB、上下文切换、PIT 定时器与 RR/MLFQ 调度。 [任务管理与调度架构](docs/architecture/scheduler.md)
+- 课程评分对照、阶段目标和模块待办。 [开发路线](docs/plan/roadmap.md) · [Trap 开发计划](docs/plan/trap.md)

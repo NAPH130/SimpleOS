@@ -1,18 +1,50 @@
 #pragma once
 
+#include <stdint.h>
+
 namespace task {
 
-// TODO: 定义进程控制块，记录进程 ID、状态、地址空间和执行现场。
 struct Process;
 
-// TODO: 初始化就绪队列，将新建或唤醒的进程放入队列。
-// process 指向任务模块持有的进程控制块，排队期间需保持有效。
-void initialize_scheduler();
+inline constexpr uint8_t mlfq_level_count = 3;
+
+enum class Policy {
+    round_robin,
+    mlfq,
+};
+
+struct SchedulerConfig {
+    Policy policy = Policy::round_robin;
+    uint32_t rr_time_slice = 2;                          // RR 每次时间片长度（ticks）。
+    uint32_t mlfq_slices[mlfq_level_count] = {1, 2, 4};  // MLFQ 三级队列配额（Q0/Q1/Q2）。
+    uint32_t mlfq_boost_interval = 12;                   // MLFQ 全局防饥饿提升周期（ticks），0 禁用。
+};
+
+struct SchedulerStats {
+    uint64_t context_switches = 0;
+    uint64_t preemptions = 0;
+    uint64_t boost_count = 0;
+};
+
+// 按指定策略初始化调度器并清空就绪队列。须在关中断且无正在运行调度循环时调用。
+void initialize_scheduler(const SchedulerConfig& config = {});
+Policy scheduler_policy();
+SchedulerStats scheduler_stats();
+
+// 将新建或就绪的进程加入对应策略队列；进程在排队和运行期间须保持有效。
 void enqueue_ready(Process& process);
 
-// yield 表示任务主动让出 CPU，on_timer_tick 由时钟中断调用。
-// TODO: 接入底层上下文切换，支持协作式让权和时钟抢占。
+// 运行调度循环，直到所有已入队进程全部退出并完成资源回收。
+void run_scheduler();
+
+// 当前任务主动让出 CPU（由 sys_yield 或内核线程调用）。
 void yield();
+
+// 由 PIT 时钟中断在发送 EOI 后调用，负责时间片记账、MLFQ 降级/防饥饿提升与抢占。
 void on_timer_tick();
+
+// 内部协作接口：供 process.cpp 查询或退出受调度器管理的当前任务。
+Process* scheduled_current();
+[[noreturn]] void exit_scheduled_current(int status);
 
 }

@@ -4,11 +4,19 @@
     .global enter_user_mode
     .type enter_user_mode, @function
 enter_user_mode:
+    # RFLAGS 的保留位 1 为 1，IF 保持为 0。
+    movq $0x2, %rdx
+    jmp enter_user_mode_with_flags
+    .size enter_user_mode, .-enter_user_mode
+
+    .global enter_user_mode_with_flags
+    .type enter_user_mode_with_flags, @function
+enter_user_mode_with_flags:
     # 按 iretq 弹出 RIP、CS、RFLAGS、RSP、SS 的反序构造返回现场。
-    # 按 AMD64 调用约定，rdi 是用户入口地址，rsi 是用户栈顶。
+    # 按 AMD64 调用约定，rdi 是用户入口地址，rsi 是用户栈顶，rdx 是 RFLAGS。
     pushq $X86_64_USER_DATA_SELECTOR
     pushq %rsi
-    pushq $0x2 # RFLAGS 的保留位 1 为 1，IF 保持为 0。
+    pushq %rdx
     pushq $X86_64_USER_CODE_SELECTOR
     pushq %rdi
 
@@ -29,7 +37,7 @@ enter_user_mode:
     xorl %r14d, %r14d
     xorl %r15d, %r15d
     iretq
-    .size enter_user_mode, .-enter_user_mode
+    .size enter_user_mode_with_flags, .-enter_user_mode_with_flags
 
     .global run_user_mode
     .type run_user_mode, @function

@@ -7,10 +7,14 @@ namespace mm {
 // 管理按页对齐的用户虚拟区间 [begin, end)。调用方串行修改映射，并在回收前结束用户访问。
 class AddressSpace {
 public:
+    // 构造无效占位对象，供进程控制块初始化或移出所有权后使用。
+    AddressSpace() = default;
     // 建立进程自有的页表。页表分配失败时返回无效对象，映射操作会返回 false。
     [[nodiscard]] static AddressSpace create_user(uintptr_t begin, uintptr_t end);
     // 诊断代码可借用当前页表，析构时只回收通过这个对象创建的映射。
     [[nodiscard]] static AddressSpace borrow_current_for_diagnostics(uintptr_t begin, uintptr_t end);
+    AddressSpace(AddressSpace&& other) noexcept;
+    AddressSpace& operator=(AddressSpace&& other) noexcept;
     ~AddressSpace();
 
     AddressSpace(const AddressSpace&) = delete;
@@ -43,10 +47,10 @@ private:
     bool release_region(uintptr_t virtual_address, bool user_only);
     void unmap_range(uintptr_t begin, uintptr_t end);
 
-    uintptr_t begin_;
-    uintptr_t end_;
-    uintptr_t root_;
-    Mode mode_;
+    uintptr_t begin_ = 0;
+    uintptr_t end_ = 0;
+    uintptr_t root_ = 0;
+    Mode mode_ = Mode::invalid;
     Region* regions_ = nullptr;
 };
 

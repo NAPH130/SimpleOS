@@ -18,6 +18,23 @@
 #define CPU_EXCEPTION(vector, error, name) trap_entry x86_64_exception_ ## vector, vector, error
 #include <arch/x86_64/exception_vectors.inc>
 #undef CPU_EXCEPTION
+    # 8259A PIC 重映射后的 16 路硬件 IRQ（向量 32–47），均无硬件错误码。
+    trap_entry x86_64_irq_0,  X86_64_VECTOR_IRQ_BASE + 0
+    trap_entry x86_64_irq_1,  X86_64_VECTOR_IRQ_BASE + 1
+    trap_entry x86_64_irq_2,  X86_64_VECTOR_IRQ_BASE + 2
+    trap_entry x86_64_irq_3,  X86_64_VECTOR_IRQ_BASE + 3
+    trap_entry x86_64_irq_4,  X86_64_VECTOR_IRQ_BASE + 4
+    trap_entry x86_64_irq_5,  X86_64_VECTOR_IRQ_BASE + 5
+    trap_entry x86_64_irq_6,  X86_64_VECTOR_IRQ_BASE + 6
+    trap_entry x86_64_irq_7,  X86_64_VECTOR_IRQ_BASE + 7
+    trap_entry x86_64_irq_8,  X86_64_VECTOR_IRQ_BASE + 8
+    trap_entry x86_64_irq_9,  X86_64_VECTOR_IRQ_BASE + 9
+    trap_entry x86_64_irq_10, X86_64_VECTOR_IRQ_BASE + 10
+    trap_entry x86_64_irq_11, X86_64_VECTOR_IRQ_BASE + 11
+    trap_entry x86_64_irq_12, X86_64_VECTOR_IRQ_BASE + 12
+    trap_entry x86_64_irq_13, X86_64_VECTOR_IRQ_BASE + 13
+    trap_entry x86_64_irq_14, X86_64_VECTOR_IRQ_BASE + 14
+    trap_entry x86_64_irq_15, X86_64_VECTOR_IRQ_BASE + 15
     # INT 0x80 不带硬件错误码，和无错误码异常共用同一份现场布局。
     trap_entry x86_64_syscall_entry, X86_64_VECTOR_SYSCALL
 

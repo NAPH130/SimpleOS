@@ -39,6 +39,9 @@ sudo apt install build-essential git xorriso qemu-system-x86
 | `make test-ring3` | 用动态分配的用户页验证取指、用户栈写入、`#UD` 和内核入口换栈。 |
 | `make test-syscall` | 验证独立页表、用户输出、用户内存分配与释放、正常退出与缺页退出后的回收，以及页帧耗尽时创建地址空间和部分建表的失败路径。 |
 | `make test-frames` | 验证 4 KiB 页帧分配与耗尽，以及内核堆的对齐、拆分、合并、跨页分配和页帧回收。日志保存在 `build/tests/frames-test.log`。 |
+| `make test-timer` | 验证 8259A PIC 重映射、100 Hz 8254 PIT 周期中断、EOI 与 `sti`/`hlt` 唤醒返回。日志保存在 `build/tests/sched-timer.log`。 |
+| `make test-sched-coop` | 验证多进程独立页表与独立内核栈、`sys_yield` 协作轮转、用户态 `#UD`/`#GP` 异常隔离退出与页帧零泄漏。日志保存在 `build/tests/sched-coop.log`。 |
+| `make test-sched-preempt` | 验证 PIT 驱动的抢占式 RR（无 `sys_yield`）、3 级 MLFQ 降级与 Priority Boost 防饥饿提升，以及物理页帧零泄漏。日志保存在 `build/tests/sched-preempt.log`。 |
 | `make clean` | 删除 `build/`，包括引导器缓存和测试日志。 |
 
 每个 QEMU 自检会在约 15 秒后结束，再检查串口内容。正常启动记录保存在 `build/boot-test.log`，故障自检记录在 `build/tests/trap-<异常名>.log`，例如 `build/tests/trap-pf.log`。 [Makefile](../../Makefile) · [启动测试脚本](../../scripts/test-boot.sh)
