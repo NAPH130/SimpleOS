@@ -22,6 +22,8 @@ static_assert(sizeof(FrameRegion) + 1 < page_size);
 FrameRegion* regions = nullptr;
 size_t region_count = 0;
 uintptr_t direct_map_base = 0;
+size_t total_frame_count = 0;
+size_t used_frame_count = 0;
 
 PhysicalRange whole_pages(PhysicalRange range) {
     // 先把区间起点向上对齐，再截掉末尾的不足一页部分，确保只接管完整的页帧。
@@ -118,6 +120,11 @@ bool initialize(size_t range_count, PhysicalRangeReader read_range, uintptr_t di
     regions = descriptors;
     region_count = managed_count;
     direct_map_base = direct_map_offset;
+    total_frame_count = 0;
+    used_frame_count = 0;
+    for (size_t i = 0; i < managed_count; ++i) {
+        total_frame_count += descriptors[i].frame_count;
+    }
     return true;
 }
 
@@ -159,6 +166,7 @@ bool allocate_contiguous_frames(size_t count, uintptr_t& physical_address) {
                 }
                 // 保留较低地址的零散空闲页，单页申请仍可找到它们。
                 region.first_candidate = first_free == start ? index + 1 : first_free;
+                used_frame_count += count;
                 physical_address = region.base + start * page_size;
                 return true;
             }
@@ -189,12 +197,21 @@ bool free_frame(uintptr_t physical_address) {
             return false;
         }
         byte &= static_cast<uint8_t>(~mask);
+        if (used_frame_count > 0) {
+            --used_frame_count;
+        }
         if (index < region.first_candidate) {
             region.first_candidate = index;
         }
         return true;
     }
     return false;
+}
+
+MemoryStats memory_stats() {
+    const size_t free_count = total_frame_count >= used_frame_count
+        ? (total_frame_count - used_frame_count) : 0;
+    return {total_frame_count, used_frame_count, free_count};
 }
 
 }

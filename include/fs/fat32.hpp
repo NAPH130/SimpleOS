@@ -42,6 +42,8 @@ const VolumeInfo& volume_info();
 // 向串口输出 FAT32 卷头（BPB）、树形目录结构以及指定文件的头信息与 FAT 簇链。
 void dump_volume_info();
 void dump_directory_tree();
+[[nodiscard]] bool dump_directory_tree(const char* path);
+[[nodiscard]] bool list_directory(const char* path);
 [[nodiscard]] bool dump_file_structure(const char* path);
 
 }

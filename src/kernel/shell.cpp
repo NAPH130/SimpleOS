@@ -1,0 +1,581 @@
+#include <arch/x86_64/cpu.hpp>
+#include <arch/x86_64/paging.hpp>
+#include <drivers/ata.hpp>
+#include <drivers/keyboard.hpp>
+#include <drivers/pit.hpp>
+#include <drivers/serial.hpp>
+#include <fs/fat32.hpp>
+#include <fs/vfs.hpp>
+#include <gui/desktop.hpp>
+#include <kernel/console.hpp>
+#include <kernel/shell.hpp>
+#include <loader/elf.hpp>
+#include <mm/address_space.hpp>
+#include <mm/memory.hpp>
+#include <task/process.hpp>
+#include <task/scheduler.hpp>
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kernel::shell {
+namespace {
+
+constexpr size_t max_path_len = 128;
+constexpr size_t max_line_len = 128;
+constexpr size_t max_args = 16;
+constexpr uintptr_t user_arena_begin = 0x400000;
+constexpr uintptr_t user_arena_end = 0x800000;
+
+char cwd[max_path_len] = "/";
+
+size_t str_len(const char* s) {
+    size_t n = 0;
+    while (s != nullptr && s[n] != '\0') {
+        ++n;
+    }
+    return n;
+}
+
+bool str_eq(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) {
+        return false;
+    }
+    while (*a != '\0' && *b != '\0') {
+        if (*a++ != *b++) {
+            return false;
+        }
+    }
+    return *a == *b;
+}
+
+char to_upper(char c) {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+bool ends_with_elf(const char* s) {
+    const size_t n = str_len(s);
+    if (n < 4) {
+        return false;
+    }
+    return s[n - 4] == '.'
+        && to_upper(s[n - 3]) == 'E'
+        && to_upper(s[n - 2]) == 'L'
+        && to_upper(s[n - 1]) == 'F';
+}
+
+bool resolve_path(const char* input, char (&out)[max_path_len]) {
+    const char* segments[16]{};
+    size_t seg_lens[16]{};
+    size_t depth = 0;
+
+    auto feed = [&](const char* path) {
+        const char* p = path;
+        while (*p != '\0') {
+            while (*p == '/') {
+                ++p;
+            }
+            if (*p == '\0') {
+                break;
+            }
+            const char* start = p;
+            while (*p != '\0' && *p != '/') {
+                ++p;
+            }
+            const size_t len = static_cast<size_t>(p - start);
+            if (len == 1 && start[0] == '.') {
+                continue;
+            }
+            if (len == 2 && start[0] == '.' && start[1] == '.') {
+                if (depth > 0) {
+                    --depth;
+                }
+                continue;
+            }
+            if (depth >= 16) {
+                return false;
+            }
+            segments[depth] = start;
+            seg_lens[depth] = len;
+            ++depth;
+        }
+        return true;
+    };
+
+    if (input == nullptr || input[0] == '\0') {
+        if (!feed(cwd)) {
+            return false;
+        }
+    } else if (input[0] == '/') {
+        if (!feed(input)) {
+            return false;
+        }
+    } else {
+        if (!feed(cwd) || !feed(input)) {
+            return false;
+        }
+    }
+
+    if (depth == 0) {
+        out[0] = '/';
+        out[1] = '\0';
+        return true;
+    }
+
+    size_t pos = 0;
+    for (size_t i = 0; i < depth; ++i) {
+        if (pos + 1 + seg_lens[i] >= max_path_len) {
+            return false;
+        }
+        out[pos++] = '/';
+        for (size_t j = 0; j < seg_lens[i]; ++j) {
+            out[pos++] = to_upper(segments[i][j]);
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+void print_prompt() {
+    kprintf("simpleos:%s$ ", cwd);
+}
+
+void cmd_help() {
+    kprintf("Available standard commands:\n");
+    kprintf("  help                 Show this command list\n");
+    kprintf("  clear                Clear terminal screen\n");
+    kprintf("  echo <text...>       Print text to terminal\n");
+    kprintf("  uname [-a]           Print kernel and architecture info\n");
+    kprintf("  uptime               Print system ticks and uptime\n");
+    kprintf("  free                 Show physical memory usage\n");
+    kprintf("  ps                   Show scheduler policy and task stats\n");
+    kprintf("  pwd                  Print current working directory\n");
+    kprintf("  cd [path]            Change working directory\n");
+    kprintf("  ls [path]            List directory entries\n");
+    kprintf("  tree [path]          Display FAT32 directory tree\n");
+    kprintf("  cat <file>           Print file contents\n");
+    kprintf("  stat <path>          Show FAT32 metadata and cluster chain\n");
+    kprintf("  df                   Show mounted FAT32 volume header (BPB)\n");
+    kprintf("  readelf <file>       Display ELF64 header and PT_LOAD table\n");
+    kprintf("  exec <file>          Load and run ELF64 executable in Ring 3\n");
+    kprintf("  poweroff / shutdown  Power off the virtual machine (ACPI S5)\n");
+    kprintf("  halt                 Halt CPU\n");
+}
+
+void cmd_clear() {
+    serial::write("\x1b[2J\x1b[H");
+    gui::desktop::terminal_clear();
+}
+
+void cmd_uname(int argc, char* argv[]) {
+    if (argc >= 2 && str_eq(argv[1], "-a")) {
+        kprintf("SimpleOS simpleos 0.6.0 x86_64 freestanding-cpp17\n");
+    } else {
+        kprintf("SimpleOS\n");
+    }
+}
+
+void cmd_uptime() {
+    const uint64_t ticks = drivers::pit::ticks();
+    const uint32_t freq = drivers::pit::frequency_hz();
+    const uint64_t sec = freq > 0 ? (ticks / freq) : 0;
+    const uint64_t cs = freq > 0 ? ((ticks % freq) * 100 / freq) : 0;
+    kprintf("up %u.%u%u s (%u ticks @ %u Hz)\n",
+            static_cast<unsigned>(sec),
+            static_cast<unsigned>(cs / 10),
+            static_cast<unsigned>(cs % 10),
+            static_cast<unsigned>(ticks),
+            freq);
+}
+
+void cmd_free() {
+    const auto mem = mm::memory_stats();
+    kprintf("              total        used        free\n");
+    kprintf("Mem (KiB):  %u      %u       %u\n",
+            static_cast<unsigned>(mem.total_frames * 4),
+            static_cast<unsigned>(mem.used_frames * 4),
+            static_cast<unsigned>(mem.free_frames * 4));
+    kprintf("Frames   :  %u      %u       %u  (4 KiB/frame)\n",
+            static_cast<unsigned>(mem.total_frames),
+            static_cast<unsigned>(mem.used_frames),
+            static_cast<unsigned>(mem.free_frames));
+}
+
+void cmd_ps() {
+    const auto stats = task::scheduler_stats();
+    kprintf("Scheduler policy : %s\n",
+            task::scheduler_policy() == task::Policy::mlfq ? "MLFQ (3-level)" : "Round-Robin");
+    kprintf("Context switches : %u\n", static_cast<unsigned>(stats.context_switches));
+    kprintf("Preemptions      : %u\n", static_cast<unsigned>(stats.preemptions));
+    kprintf("MLFQ boosts      : %u\n", static_cast<unsigned>(stats.boost_count));
+    kprintf("Blocks / Wakeups : %u / %u\n",
+            static_cast<unsigned>(stats.blocks),
+            static_cast<unsigned>(stats.wakeups));
+}
+
+void cmd_cd(const char* arg) {
+    if (!fs::fat32::is_mounted()) {
+        kprintf("cd: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg != nullptr ? arg : "/", target)) {
+        kprintf("cd: invalid path\n");
+        return;
+    }
+    fs::fat32::EntryInfo info{};
+    if (!fs::fat32::lookup(target, info) || !info.is_directory) {
+        kprintf("cd: %s: not a directory\n", target);
+        return;
+    }
+    for (size_t i = 0; i < max_path_len; ++i) {
+        cwd[i] = target[i];
+        if (target[i] == '\0') {
+            break;
+        }
+    }
+    gui::desktop::set_terminal_cwd(cwd);
+}
+
+void cmd_ls(const char* arg) {
+    if (!fs::fat32::is_mounted()) {
+        kprintf("ls: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("ls: invalid path\n");
+        return;
+    }
+    if (!fs::fat32::list_directory(target)) {
+        kprintf("ls: cannot access %s\n", target);
+    }
+}
+
+void cmd_tree(const char* arg) {
+    if (!fs::fat32::is_mounted()) {
+        kprintf("tree: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("tree: invalid path\n");
+        return;
+    }
+    if (!fs::fat32::dump_directory_tree(target)) {
+        kprintf("tree: cannot traverse %s\n", target);
+    }
+}
+
+void cmd_cat(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("cat: missing file operand\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("cat: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("cat: invalid path\n");
+        return;
+    }
+    size_t size = 0;
+    if (!fs::file_size(target, size)) {
+        kprintf("cat: %s: no such file\n", target);
+        return;
+    }
+    char chunk[256]{};
+    size_t offset = 0;
+    while (offset < size) {
+        size_t got = 0;
+        if (!fs::read_file(target, offset, chunk, sizeof(chunk), got) || got == 0) {
+            kprintf("\ncat: read error\n");
+            return;
+        }
+        for (size_t i = 0; i < got; ++i) {
+            serial::put(chunk[i]);
+        }
+        offset += got;
+    }
+    if (size > 0 && chunk[(size - 1) % sizeof(chunk)] != '\n') {
+        kprintf("\n");
+    }
+}
+
+void cmd_stat(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("stat: missing path operand\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("stat: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("stat: invalid path\n");
+        return;
+    }
+    if (!fs::fat32::dump_file_structure(target)) {
+        kprintf("stat: %s: not found\n", target);
+    }
+}
+
+void cmd_df() {
+    if (!fs::fat32::is_mounted()) {
+        kprintf("df: no filesystem mounted\n");
+        return;
+    }
+    fs::fat32::dump_volume_info();
+}
+
+void cmd_readelf(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("readelf: missing ELF file operand\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("readelf: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("readelf: invalid path\n");
+        return;
+    }
+    size_t size = 0;
+    if (!fs::file_size(target, size) || size == 0) {
+        kprintf("readelf: %s: no such file\n", target);
+        return;
+    }
+    void* image = mm::kmalloc(size);
+    if (image == nullptr) {
+        kprintf("readelf: out of kernel heap memory\n");
+        return;
+    }
+    size_t got = 0;
+    const bool ok = fs::read_file(target, 0, image, size, got) && got == size
+        && loader::dump_elf_info(target, image, size);
+    mm::kfree(image);
+    if (!ok) {
+        kprintf("readelf: %s: not a valid ELF64 executable\n", target);
+    }
+}
+
+void cmd_exec(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("exec: missing ELF executable path\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("exec: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("exec: invalid path\n");
+        return;
+    }
+    size_t size = 0;
+    if (!fs::file_size(target, size) || size == 0) {
+        kprintf("exec: %s: no such file\n", target);
+        return;
+    }
+    void* image = mm::kmalloc(size);
+    if (image == nullptr) {
+        kprintf("exec: out of kernel heap memory\n");
+        return;
+    }
+    size_t got = 0;
+    if (!fs::read_file(target, 0, image, size, got) || got != size) {
+        mm::kfree(image);
+        kprintf("exec: failed to read %s\n", target);
+        return;
+    }
+
+    auto space = mm::AddressSpace::create_user(user_arena_begin, user_arena_end);
+    uintptr_t entry = 0;
+    uintptr_t stack_page = 0;
+    const bool loaded = space.owns_page_table()
+        && loader::load_elf(image, size, space, entry)
+        && space.allocate(x86_64::paging::page_size,
+                          x86_64::paging::UserPageAccess::read_write, stack_page);
+    mm::kfree(image);
+    if (!loaded) {
+        kprintf("exec: %s: invalid ELF64 or out of memory\n", target);
+        return;
+    }
+
+    task::Process* proc = task::create_user_process(
+        target, static_cast<mm::AddressSpace&&>(space), entry,
+        stack_page + x86_64::paging::page_size - sizeof(uint64_t));
+    if (proc == nullptr) {
+        kprintf("exec: cannot create process\n");
+        return;
+    }
+
+    const bool had_irqs = x86_64::interrupts_enabled();
+    x86_64::disable_interrupts();
+    task::SchedulerConfig cfg{};
+    cfg.policy = task::Policy::mlfq;
+    task::initialize_scheduler(cfg);
+    task::enqueue_ready(*proc);
+    task::run_scheduler();
+    if (had_irqs) {
+        x86_64::enable_interrupts();
+    }
+
+    const int status = proc->exit_status;
+    (void)task::destroy_process(proc);
+    kprintf("[process exited with status %d]\n", status);
+}
+
+bool read_next_char(char& out) {
+    return drivers::keyboard::try_read_char(out) || serial::try_read_char(out);
+}
+
+}
+
+void init() {
+    cwd[0] = '/';
+    cwd[1] = '\0';
+    gui::desktop::set_terminal_cwd(cwd);
+}
+
+bool execute_line(const char* line) {
+    if (line == nullptr) {
+        return true;
+    }
+    char copy[max_line_len]{};
+    size_t len = 0;
+    while (line[len] != '\0' && len + 1 < max_line_len) {
+        copy[len] = line[len];
+        ++len;
+    }
+    copy[len] = '\0';
+
+    char* argv[max_args]{};
+    int argc = 0;
+    char* p = copy;
+    while (*p != '\0' && argc < static_cast<int>(max_args)) {
+        while (*p == ' ' || *p == '\t') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        argv[argc++] = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            ++p;
+        }
+        if (*p != '\0') {
+            *p++ = '\0';
+        }
+    }
+    if (argc == 0) {
+        return true;
+    }
+
+    const char* cmd = argv[0];
+    if (str_eq(cmd, "help")) {
+        cmd_help();
+    } else if (str_eq(cmd, "clear")) {
+        cmd_clear();
+    } else if (str_eq(cmd, "echo")) {
+        for (int i = 1; i < argc; ++i) {
+            if (i > 1) kprintf(" ");
+            kprintf("%s", argv[i]);
+        }
+        kprintf("\n");
+    } else if (str_eq(cmd, "uname")) {
+        cmd_uname(argc, argv);
+    } else if (str_eq(cmd, "uptime")) {
+        cmd_uptime();
+    } else if (str_eq(cmd, "free")) {
+        cmd_free();
+    } else if (str_eq(cmd, "ps")) {
+        cmd_ps();
+    } else if (str_eq(cmd, "pwd")) {
+        kprintf("%s\n", cwd);
+    } else if (str_eq(cmd, "cd")) {
+        cmd_cd(argc >= 2 ? argv[1] : "/");
+    } else if (str_eq(cmd, "ls")) {
+        cmd_ls(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "tree")) {
+        cmd_tree(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "cat")) {
+        cmd_cat(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "stat")) {
+        cmd_stat(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "df")) {
+        cmd_df();
+    } else if (str_eq(cmd, "readelf")) {
+        cmd_readelf(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "exec")) {
+        cmd_exec(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown")) {
+        kprintf_log(LogLevel::INFO, "Powering off SimpleOS...\n");
+        x86_64::poweroff();
+    } else if (str_eq(cmd, "halt")) {
+        kprintf_log(LogLevel::INFO, "System halting by user request.\n");
+        return false;
+    } else if (cmd[0] == '/' || ends_with_elf(cmd)) {
+        cmd_exec(cmd);
+    } else {
+        kprintf("simpleos: %s: command not found (try 'help')\n", cmd);
+    }
+
+    gui::desktop::refresh_status();
+    return true;
+}
+
+[[noreturn]] void run() {
+    init();
+    x86_64::enable_interrupts();
+    print_prompt();
+
+    char line[max_line_len]{};
+    size_t length = 0;
+    uint64_t last_refresh_tick = drivers::pit::ticks();
+
+    for (;;) {
+        char ch = 0;
+        if (!read_next_char(ch)) {
+            const uint64_t now = drivers::pit::ticks();
+            if (now - last_refresh_tick >= 25) {
+                last_refresh_tick = now;
+                gui::desktop::refresh_status();
+            }
+            x86_64::halt_once();
+            continue;
+        }
+
+        if (ch == '\n' || ch == '\r') {
+            kprintf("\n");
+            line[length] = '\0';
+            if (!execute_line(line)) {
+                x86_64::halt();
+            }
+            length = 0;
+            print_prompt();
+            continue;
+        }
+
+        if (ch == '\b' || ch == 0x7f) {
+            if (length > 0) {
+                --length;
+                serial::write("\b \b");
+            }
+            continue;
+        }
+
+        if (static_cast<uint8_t>(ch) >= 0x20 && static_cast<uint8_t>(ch) <= 0x7e
+            && length + 1 < max_line_len) {
+            line[length++] = ch;
+            serial::put(ch);
+        }
+    }
+}
+
+}

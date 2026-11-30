@@ -11,6 +11,7 @@
 | 多任务 PCB、上下文切换、PIT 时钟与 RR/MLFQ 调度怎样实现 | [任务管理与调度架构](architecture/scheduler.md) |
 | 自旋锁、互斥锁、P/V 信号量与银行并发仿真怎样实现 | [同步与互斥架构](architecture/sync.md) |
 | ATA 磁盘、FAT32 树形文件系统与 ELF64 装载怎样实现 | [文件系统与 ELF64 架构](architecture/fs-elf.md) |
+| GUI 图形桌面、开机自检与标准交互控制台命令 | [GUI 桌面与标准控制台](architecture/gui-shell.md) |
 | CPU 异常如何处理、系统调用怎样进入内核，以及怎样读诊断日志 | [Trap 功能介绍](architecture/trap.md) |
 | `kprintf` 支持哪些格式、怎样打印分级日志 | [内核控制台](architecture/console.md) |
 | 接下来做什么、各阶段怎样验收 | [开发路线与阶段验收](plan/roadmap.md) |

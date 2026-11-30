@@ -11,6 +11,10 @@ inline void out8(uint16_t port, uint8_t value) {
     asm volatile("outb %0, %1" : : "a"(value), "Nd"(port));
 }
 
+inline void out16(uint16_t port, uint16_t value) {
+    asm volatile("outw %0, %1" : : "a"(value), "Nd"(port));
+}
+
 inline uint8_t in8(uint16_t port) {
     uint8_t value;
     asm volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
@@ -57,6 +61,16 @@ inline void halt_once() {
     for (;;) {
         halt_once();
     }
+}
+
+// 依次向 QEMU (i440fx)、Bochs 和 VirtualBox 的 ACPI 电源端口写入 S5 关机信号；
+// 若当前硬件不响应这些端口则回退到安全停机。
+[[noreturn]] inline void poweroff() {
+    disable_interrupts();
+    out16(0x604, 0x2000);
+    out16(0xb004, 0x2000);
+    out16(0x4004, 0x3400);
+    halt();
 }
 
 }

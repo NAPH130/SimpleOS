@@ -11,18 +11,20 @@ sudo apt install build-essential git xorriso qemu-system-x86
 
 ## 启动内核
 
-在仓库根目录执行 `make run`。Make 会生成 `build/simpleos.iso`，启动 QEMU，并把 COM1 串口连接到当前终端。首次生成镜像需要联网获取固定版本的 Limine，之后使用 `build/deps/limine/` 中的缓存。
+- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建 `build/simpleos.iso` 与 `build/tests/fat32.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`cat`、`readelf`、`exec`、`free`、`ps` 等标准命令。
+- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示 SimpleOS 监控桌面与内嵌交互终端，支持 PS/2 键盘和终端串口双路输入。
 
-字符画下方会显示启动状态、断点自检和物理页帧分配器的初始化日志。最后一条 `[INFO]` 出现后，内核执行 `hlt` 等待。按 `Ctrl+C` 结束 QEMU。
+首次生成镜像需要联网获取固定版本的 Limine，之后使用 `build/deps/limine/` 中的缓存。输入 `poweroff` / `shutdown` 可直接触发 ACPI 关机并退出 QEMU，或按 `Ctrl+C` 强制结束。
 
 ```text
-[INFO] COM1 serial console initialized.
-[INFO] Limine base revision accepted.
-[DEBUG] before int3
-[DEBUG] breakpoint handled
-[DEBUG] after int3
-[INFO] Physical frame allocator initialized.
-[INFO] Minimal kernel ready. Halting CPU.
+[INFO] Starting SimpleOS boot self-test...
+[INFO] [OK] Limine protocol accepted (GUI 1024x768@32bpp).
+[INFO] [OK] GDT/TSS/IDT and trap self-test passed.
+[INFO] [OK] Physical memory (126 MiB, 32313 frames) and kernel heap ready.
+[INFO] [OK] PIC, PIT (100 Hz), PS/2 keyboard and MLFQ scheduler ready.
+[INFO] [OK] ATA disk and FAT32 volume 'SIMPLEOS' mounted.
+[INFO] Boot self-test complete. Type 'help' for standard commands.
+simpleos:/$ 
 ```
 
 ## 构建和测试命令
@@ -44,6 +46,8 @@ sudo apt install build-essential git xorriso qemu-system-x86
 | `make test-sched-preempt` | 验证 PIT 驱动的抢占式 RR（无 `sys_yield`）、3 级 MLFQ 降级与 Priority Boost 防饥饿提升，以及物理页帧零泄漏。日志保存在 `build/tests/sched-preempt.log`。 |
 | `make test-sync` | 验证 `SpinLock` 中断保存、无锁银行竞态复现、P/V 信号量银行存取款、`Mutex` 转账守恒与所有权保护、计数信号量生产者-消费者及页帧零泄漏。日志保存在 `build/tests/sync-test.log`。 |
 | `make test-fs` | 挂载真实 FAT32 虚拟磁盘，验证 ATA PIO 读取、FAT32 BPB/目录树/簇链展示、跨簇读取、ELF64 头与 `PT_LOAD` 解析装载、双 ELF64 进程并发执行及页帧零泄漏。日志保存在 `build/tests/fs-elf.log`。 |
+| `make test-gui` | 验证 Limine 线性帧缓冲 GUI 桌面初始化、全部标准 Shell 命令（`uname`/`free`/`df`/`ls`/`cd`/`pwd`/`cat`/`stat`/`readelf`/`exec`/`ps`/`uptime`）执行及物理页帧零泄漏。日志保存在 `build/tests/gui-shell.log`。 |
+| `make run-gui` | 以 QEMU 图形窗口模式启动 SimpleOS 监控桌面与内嵌交互终端（支持 PS/2 键盘与串口输入）。 |
 | `make clean` | 删除 `build/`，包括引导器缓存和测试日志。 |
 
 每个 QEMU 自检会在约 15 秒后结束，再检查串口内容。正常启动记录保存在 `build/boot-test.log`，故障自检记录在 `build/tests/trap-<异常名>.log`，例如 `build/tests/trap-pf.log`。 [Makefile](../../Makefile) · [启动测试脚本](../../scripts/test-boot.sh)

@@ -15,11 +15,12 @@ CXXFLAGS := -std=c++17 -Wall -Wextra -Werror -O2 -g -ffreestanding \
 USER_CXXFLAGS := $(filter-out -fno-pie -mcmodel=kernel,$(CXXFLAGS)) -fpie
 # 独立 ELF64 可执行程序固定链接在低半区 0x400000，使用 small 代码模型。
 ELF_USER_CXXFLAGS := $(filter-out -mcmodel=kernel,$(CXXFLAGS)) -mcmodel=small
-SOURCES := src/boot/limine.cpp src/kernel/main.cpp src/kernel/console.cpp src/drivers/serial.cpp \
-    src/drivers/pic.cpp src/drivers/pit.cpp src/drivers/ata.cpp src/kernel/syscall.cpp \
-    src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp src/arch/x86_64/paging.cpp \
-    src/arch/x86_64/trap.cpp src/mm/physical_frames.cpp src/mm/address_space.cpp \
-    src/mm/kernel_heap.cpp src/sync/primitives.cpp src/fs/fat32.cpp src/loader/elf.cpp \
+SOURCES := src/boot/limine.cpp src/kernel/main.cpp src/kernel/console.cpp src/kernel/shell.cpp \
+    src/drivers/serial.cpp src/drivers/pic.cpp src/drivers/pit.cpp src/drivers/keyboard.cpp \
+    src/drivers/ata.cpp src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
+    src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp src/mm/physical_frames.cpp \
+    src/mm/address_space.cpp src/mm/kernel_heap.cpp src/sync/primitives.cpp \
+    src/fs/fat32.cpp src/loader/elf.cpp src/gui/desktop.cpp \
     src/task/process.cpp src/task/scheduler.cpp
 ASM_SOURCES := src/arch/x86_64/trap_entry.S src/arch/x86_64/gdt_load.S \
     src/arch/x86_64/enter_user_mode.S src/arch/x86_64/switch_to.S
@@ -49,8 +50,11 @@ FS_TEST_ISO := $(BUILD)/tests/fs-elf.iso
 FS_FAT32_IMG := $(BUILD)/tests/fat32.img
 FS_USER_ELFS := $(BUILD)/tests/fs/hello.elf $(BUILD)/tests/fs/worker.elf
 FS_USER_OBJECTS := $(BUILD)/tests/fs/elf_hello.o $(BUILD)/tests/fs/elf_worker.o
+GUI_TEST_OBJECT := $(BUILD)/tests/gui/gui_shell_test.o
+GUI_TEST_ELF := $(BUILD)/tests/gui-shell.elf
+GUI_TEST_ISO := $(BUILD)/tests/gui-shell.iso
 
-.PHONY: all build run test test-boot test-frames test-sync test-fs $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
+.PHONY: all build run run-gui test test-boot test-frames test-sync test-fs test-gui $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
 all: build
 build: $(BUILD)/simpleos.iso
 
@@ -84,7 +88,8 @@ $(BUILD)/user/%.o: src/user/%.cpp
 
 -include $(OBJECTS:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d) $(SYSCALL_USER_OBJECTS:.o=.d) \
     $(SCHED_USER_OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) $(SCHED_TEST_OBJECTS:.o=.d) \
-    $(SYNC_TEST_OBJECT:.o=.d) $(FS_TEST_OBJECT:.o=.d) $(FS_USER_OBJECTS:.o=.d)
+    $(SYNC_TEST_OBJECT:.o=.d) $(FS_TEST_OBJECT:.o=.d) $(FS_USER_OBJECTS:.o=.d) \
+    $(GUI_TEST_OBJECT:.o=.d)
 
 $(BUILD)/tests/fs/%.elf: $(BUILD)/tests/fs/elf_%.o $(BUILD)/user/syscall.o tests/fs/elf_user.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T tests/fs/elf_user.ld $(filter %.o,$^) -o $@
@@ -113,7 +118,8 @@ $(SCHED_TEST_ELFS): $(BUILD)/tests/sched-%.elf: $(filter-out $(BUILD)/kernel/mai
 $(BUILD)/tests/sched-coop.elf $(BUILD)/tests/sched-preempt.elf: $(BUILD)/tests/scheduler/sched_user_blob.o
 $(SYNC_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(SYNC_TEST_OBJECT)
 $(FS_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FS_TEST_OBJECT)
-$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(FRAME_TEST_ELF) $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF) $(FS_TEST_ELF): linker.ld Makefile
+$(GUI_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(GUI_TEST_OBJECT)
+$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(FRAME_TEST_ELF) $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF) $(FS_TEST_ELF) $(GUI_TEST_ELF): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 # 拉取固定提交，避免上游分支变化导致构建行为改变。
@@ -131,7 +137,8 @@ $(FRAME_TEST_ISO): $(FRAME_TEST_ELF)
 $(SCHED_TEST_ISOS): $(BUILD)/tests/sched-%.iso: $(BUILD)/tests/sched-%.elf
 $(SYNC_TEST_ISO): $(SYNC_TEST_ELF)
 $(FS_TEST_ISO): $(FS_TEST_ELF)
-$(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS) $(SYNC_TEST_ISO) $(FS_TEST_ISO): Makefile src/boot/limine.conf $(LIMINE)/.ready
+$(GUI_TEST_ISO): $(GUI_TEST_ELF)
+$(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS) $(SYNC_TEST_ISO) $(FS_TEST_ISO) $(GUI_TEST_ISO): Makefile src/boot/limine.conf $(LIMINE)/.ready
 	@mkdir -p $(@:.iso=-root)/boot/limine
 	cp $(filter %.elf,$^) $(@:.iso=-root)/boot/kernel.elf
 	cp src/boot/limine.conf $(@:.iso=-root)/boot/limine/limine.conf
@@ -140,18 +147,24 @@ $(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS) $(
 	    -no-emul-boot -boot-load-size 4 -boot-info-table $(@:.iso=-root) -o $@
 	$(LIMINE)/limine bios-install $@
 
-run: build
+run: build $(FS_FAT32_IMG)
 	qemu-system-x86_64 -cdrom $(BUILD)/simpleos.iso -boot d -m 128M \
-	    -display none -serial stdio -monitor none -no-reboot -no-shutdown
+	    -drive file=$(FS_FAT32_IMG),format=raw,if=ide,index=0,file.locking=off \
+	    -display none -serial stdio -monitor none -no-reboot
+
+run-gui: build $(FS_FAT32_IMG)
+	qemu-system-x86_64 -cdrom $(BUILD)/simpleos.iso -boot d -m 128M \
+	    -drive file=$(FS_FAT32_IMG),format=raw,if=ide,index=0,file.locking=off \
+	    -serial stdio -monitor none -no-reboot
 
 $(BUILD)/tests/console_test: tests/console/console_test.cpp src/kernel/console.cpp include/kernel/console.hpp include/drivers/serial.hpp
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Iinclude tests/console/console_test.cpp src/kernel/console.cpp -o $@
 
-test: $(BUILD)/tests/console_test test-boot test-frames test-sync test-fs $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
+test: $(BUILD)/tests/console_test test-boot test-frames test-sync test-fs test-gui $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
 	$(BUILD)/tests/console_test
 
-test-boot: build
+test-boot: build $(FS_FAT32_IMG)
 	sh scripts/test-boot.sh boot $(BUILD)
 
 test-frames: $(FRAME_TEST_ISO)
@@ -162,6 +175,9 @@ test-sync: $(SYNC_TEST_ISO)
 
 test-fs: $(FS_TEST_ISO) $(FS_FAT32_IMG)
 	sh scripts/test-boot.sh fs $(BUILD)
+
+test-gui: $(GUI_TEST_ISO) $(FS_FAT32_IMG)
+	sh scripts/test-boot.sh gui $(BUILD)
 
 test-timer: $(BUILD)/tests/sched-timer.iso
 	sh scripts/test-boot.sh timer $(BUILD)

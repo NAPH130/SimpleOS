@@ -2,6 +2,7 @@
 #include <arch/x86_64/gdt.hpp>
 #include <arch/x86_64/trap.hpp>
 #include <arch/x86_64/vectors.h>
+#include <drivers/keyboard.hpp>
 #include <drivers/pic.hpp>
 #include <drivers/pit.hpp>
 #include <kernel/console.hpp>
@@ -70,14 +71,27 @@ static_assert(sizeof(exception_names) / sizeof(exception_names[0]) == 32);
     halt();
 }
 
+uint64_t handled_breakpoints = 0;
+bool log_breakpoints = false;
+
 void handle_irq(uint8_t irq) {
     // 若时钟处理触发抢占切换，切换后的任务会恢复 IF=1；因此须先向 PIC 发送 EOI。
     drivers::pic::send_eoi(irq);
     if (irq == 0) {
         drivers::pit::on_irq();
+    } else if (irq == 1) {
+        drivers::keyboard::on_irq();
     }
 }
 
+}
+
+uint64_t breakpoint_count() {
+    return handled_breakpoints;
+}
+
+void set_breakpoint_debug_log(bool enabled) {
+    log_breakpoints = enabled;
 }
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
@@ -93,7 +107,10 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
             kernel::syscall::dispatch(*frame);
             return;
         case X86_64_VECTOR_BREAKPOINT:
-            kprintf_log(LogLevel::DEBUG, "breakpoint handled\n");
+            ++handled_breakpoints;
+            if (log_breakpoints) {
+                kprintf_log(LogLevel::DEBUG, "breakpoint handled\n");
+            }
             // int3 保存的 RIP 指向下一条指令，交给汇编恢复现场并返回。
             return;
         case X86_64_VECTOR_DOUBLE_FAULT:

@@ -32,6 +32,15 @@ void kfree(void* pointer);
 // 仅释放由分配器占用的页帧。无效地址或重复释放返回 false。
 [[nodiscard]] bool free_frame(uintptr_t physical_address);
 
+struct MemoryStats {
+    size_t total_frames = 0;
+    size_t used_frames = 0;
+    size_t free_frames = 0;
+};
+
+// 查询当前物理页帧总量、已用页帧与空闲页帧数。
+MemoryStats memory_stats();
+
 // 连续虚拟区间的分配和释放见 mm/address_space.hpp。
 class AddressSpace;
 

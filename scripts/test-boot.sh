@@ -37,6 +37,10 @@ case "$scenario" in
         image=$build_dir/tests/fs-elf.iso
         log=$build_dir/tests/fs-elf.log
         ;;
+    gui)
+        image=$build_dir/tests/gui-shell.iso
+        log=$build_dir/tests/gui-shell.log
+        ;;
     *)
         echo "Unknown boot test: $scenario" >&2
         exit 2
@@ -44,9 +48,9 @@ case "$scenario" in
 esac
 
 status=0
-if [ "$scenario" = fs ]; then
+if [ "$scenario" = fs ] || [ "$scenario" = gui ] || [ "$scenario" = boot ]; then
     timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
-        -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=0 \
+        -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=0,file.locking=off \
         -display none -serial file:"$log" -monitor none -no-reboot \
         || status=$?
 else
@@ -169,6 +173,36 @@ if [ "$scenario" != boot ]; then
             echo "$exception test passed."
             exit 0
             ;;
+        gui)
+            exception='GUI desktop and standard shell'
+            for pattern in \
+                "SimpleOS simpleos 0.6.0 x86_64" \
+                "Mem (KiB):" \
+                "FAT32 Volume 'SIMPLEOS':" \
+                "\[DIR \]  BIN/" \
+                "/DOCS" \
+                "Nested tree file inside /DOCS/NOTE.TXT." \
+                "FAT cluster chain (" \
+                "ELF64 /BIN/HELLO.ELF:" \
+                "ELF hello from FAT32" \
+                "\[process exited with status 77\]" \
+                "Scheduler policy :" \
+                "GUI desktop and standard shell self-test passed."; do
+                if ! grep -q "$pattern" "$log"; then
+                    echo "Missing expected GUI/shell output ($pattern):" >&2
+                    cat "$log" >&2
+                    exit 1
+                fi
+            done
+            if grep -q '\[ERROR\]' "$log"; then
+                echo "Unexpected ERROR log in GUI shell test:" >&2
+                cat "$log" >&2
+                exit 1
+            fi
+            cat "$log"
+            echo "$exception test passed."
+            exit 0
+            ;;
     esac
     if [ -z "$rip" ] || [ "$(cat "$log")" != "$expected_logs" ]; then
         echo "Expected $exception diagnostics matching the test input followed by a halt:" >&2
@@ -181,17 +215,28 @@ if [ "$scenario" != boot ]; then
 fi
 
 banner_top=$(printf ' ____  _                 _       ___  ____\r')
-expected_logs=$(printf '[\033[%sm%s\033[0m] %s\r\n' \
-    32 INFO 'COM1 serial console initialized.' \
-    32 INFO 'Limine base revision accepted.' \
-    34 DEBUG 'before int3' \
-    34 DEBUG 'breakpoint handled' \
-    34 DEBUG 'after int3' \
-    32 INFO 'Physical frame allocator initialized.' \
-    32 INFO 'Minimal kernel ready. Halting CPU.')
-if [ "$(head -n 1 "$log")" != "$banner_top" ] ||
-    [ "$(tail -n 7 "$log")" != "$expected_logs" ]; then
-    echo 'Expected the SimpleOS banner, startup logs, int3 round trip and frame allocator initialization:' >&2
+if [ "$(head -n 1 "$log")" != "$banner_top" ]; then
+    echo 'Expected the SimpleOS banner at top of boot log:' >&2
+    cat "$log" >&2
+    exit 1
+fi
+for pattern in \
+    "Starting SimpleOS boot self-test..." \
+    "\[OK\] Limine protocol accepted" \
+    "\[OK\] GDT/TSS/IDT and trap self-test passed." \
+    "\[OK\] Physical memory (" \
+    "\[OK\] PIC, PIT (100 Hz), PS/2 keyboard and MLFQ scheduler ready." \
+    "\[OK\] ATA disk and FAT32 volume 'SIMPLEOS' mounted." \
+    "Boot self-test complete. Type 'help' for standard commands." \
+    "simpleos:/\$ "; do
+    if ! grep -q "$pattern" "$log"; then
+        echo "Missing expected boot POST output ($pattern):" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+done
+if grep -q 'DEBUG' "$log" || grep -q 'ERROR' "$log"; then
+    echo 'Unexpected DEBUG or ERROR log during boot self-test:' >&2
     cat "$log" >&2
     exit 1
 fi

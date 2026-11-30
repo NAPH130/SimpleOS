@@ -3,6 +3,7 @@
 
 namespace {
 constexpr uint16_t com1 = 0x3f8; // UART 的 I/O 端口基址。
+serial::MirrorSink mirror_sink = nullptr;
 
 void out8(uint16_t port, uint8_t value) {
     asm volatile("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -20,6 +21,9 @@ void put_raw(char character) {
         asm volatile("pause");
     }
     out8(com1, static_cast<uint8_t>(character));
+    if (mirror_sink != nullptr) {
+        mirror_sink(character);
+    }
 }
 }
 
@@ -52,4 +56,24 @@ void serial::write_bytes(const char* buffer, size_t size) {
     for (size_t offset = 0; offset < size; ++offset) {
         put_raw(buffer[offset]);
     }
+}
+
+void serial::set_mirror_sink(MirrorSink sink) {
+    mirror_sink = sink;
+}
+
+bool serial::has_input() {
+    return (in8(com1 + 5) & 0x01) != 0;
+}
+
+bool serial::try_read_char(char& out) {
+    if (!has_input()) {
+        return false;
+    }
+    char ch = static_cast<char>(in8(com1));
+    if (ch == '\r') {
+        ch = '\n';
+    }
+    out = ch;
+    return true;
 }

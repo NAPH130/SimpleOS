@@ -446,6 +446,72 @@ void dump_directory_tree() {
     dump_dir_recursive(vol.root_cluster, 0);
 }
 
+bool dump_directory_tree(const char* path) {
+    if (!mounted || path == nullptr) {
+        return false;
+    }
+    EntryInfo info{};
+    if (!lookup(path, info) || !info.is_directory) {
+        return false;
+    }
+    kprintf("%s\n", path);
+    dump_dir_recursive(info.first_cluster, 0);
+    return true;
+}
+
+bool list_directory(const char* path) {
+    if (!mounted || path == nullptr) {
+        return false;
+    }
+    EntryInfo dir{};
+    if (!lookup(path, dir) || !dir.is_directory) {
+        return false;
+    }
+
+    uint32_t cluster = dir.first_cluster;
+    uint32_t visited = 0;
+    uint8_t sector[drivers::ata::sector_size]{};
+
+    while (valid_cluster(cluster) && visited < vol.cluster_count) {
+        const uint32_t base_lba = cluster_to_lba(cluster);
+        for (uint8_t sec = 0; sec < vol.sectors_per_cluster; ++sec) {
+            if (!drivers::ata::read_sector(base_lba + sec, sector)) {
+                return false;
+            }
+            const auto* entries = reinterpret_cast<const DirEntry*>(sector);
+            const size_t count = drivers::ata::sector_size / sizeof(DirEntry);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t first = entries[i].name[0];
+                if (first == 0x00) {
+                    return true;
+                }
+                if (first == 0xe5 || entries[i].attr == attr_lfn
+                    || (entries[i].attr & attr_volume_id) != 0) {
+                    continue;
+                }
+                const EntryInfo item = decode_entry(entries[i]);
+                if (item.name[0] == '.' && (item.name[1] == '\0'
+                    || (item.name[1] == '.' && item.name[2] == '\0'))) {
+                    continue;
+                }
+                if (item.is_directory) {
+                    kprintf("  [DIR ]  %s/  (cluster=%u)\n", item.name, item.first_cluster);
+                } else {
+                    kprintf("  [FILE]  %s  (%u B, cluster=%u)\n",
+                            item.name, item.file_size, item.first_cluster);
+                }
+            }
+        }
+        uint32_t next = 0;
+        if (!next_cluster(cluster, next) || next >= fat_eoc_min || next == fat_bad_cluster) {
+            return true;
+        }
+        cluster = next;
+        ++visited;
+    }
+    return true;
+}
+
 bool dump_file_structure(const char* path) {
     EntryInfo info{};
     if (!lookup(path, info)) {

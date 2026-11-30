@@ -36,6 +36,11 @@ struct TrapFrame {
 // 注册 CPU 异常与 int 0x80 入口，加载 IDT，并保持可屏蔽中断关闭。
 void initialize_traps();
 
+// 返回已处理的 #BP（int3）断点次数，供开机自检在不打印 DEBUG 日志时核对返回路径。
+uint64_t breakpoint_count();
+// 控制 #BP 是否打印调试日志（默认关闭以保持启动控制台整洁）。
+void set_breakpoint_debug_log(bool enabled);
+
 // 由汇编入口调用，frame 指向当前栈上的现场。函数返回后由汇编恢复现场。
 extern "C" void trap_dispatch(TrapFrame* frame);
 
