@@ -1,6 +1,6 @@
 # 内核架构概览
 
-SimpleOS 是面向操作系统课程实践的 x86_64 单体内核。当前可以在 QEMU BIOS 环境启动，具备串口控制台、CPU 异常诊断与硬件时钟中断、物理页帧分配、内核堆、独立用户页表，以及支持时间片轮转（RR）与 3 级多级反馈队列（MLFQ）的多任务抢占式调度器。 [运行与验证](../guides/getting-started.md) · [任务管理与调度架构](scheduler.md)
+SimpleOS 是面向操作系统课程实践的 x86_64 单体内核。当前可以在 QEMU BIOS 环境启动，具备串口控制台、CPU 异常诊断与硬件时钟中断、物理页帧分配、内核堆、独立用户页表、支持时间片轮转（RR）与 3 级多级反馈队列（MLFQ）的多任务抢占式调度器、同步原语与银行并发仿真，以及 ATA PIO 驱动、FAT32 树形文件系统与 ELF64 程序装载器。 [运行与验证](../guides/getting-started.md) · [任务管理与调度架构](scheduler.md) · [文件系统与 ELF64](fs-elf.md)
 
 ## 从引导到内核
 
@@ -31,11 +31,11 @@ SimpleOS 是面向操作系统课程实践的 x86_64 单体内核。当前可以
 | `src/boot/` | 引导配置及引导协议交互 | Limine BIOS 启动、内存地图与 HHDM 适配 |
 | `src/arch/x86_64/` | 描述符表、异常/IRQ 入口、页表、上下文切换和 CPU 底层操作 | GDT/TSS（动态 `RSP0`）、IDT（异常 + IRQ 0–15 + `int 0x80`）、Ring 3 入口、`switch_to`、4/5 级动态分页和回收 |
 | `src/kernel/` | 内核初始化、控制台及系统调用分发 | 启动入口、控制台、`sys_write`/`sys_exit`/`sys_alloc`/`sys_free`/`sys_yield`/`sys_get_pid`/`sys_get_ticks` |
-| `src/drivers/` | 串口、中断控制器和定时器等硬件驱动 | COM1 串口、8259A PIC、8254 PIT 周期定时器 |
-| `src/mm/` | 物理内存、内核堆和地址空间 | 物理页帧位图、内核堆与独立用户地址空间 |
+| `src/drivers/` | 串口、中断控制器、定时器与磁盘等硬件驱动 | COM1 串口、8259A PIC、8254 PIT 周期定时器、ATA PIO 主盘只读驱动 |
+| `src/mm/` | 物理内存、内核堆和地址空间 | 物理页帧位图、内核堆与独立用户地址空间（含固定段映射） |
 | `src/task/` | 进程管理与调度 | PCB、独立内核栈、协作与抢占式 RR、3 级 MLFQ（含防饥饿提升）、阻塞/唤醒与退出回收 |
 | `src/sync/` | 自旋锁、互斥锁和信号量 | `SpinLock`（原子+关中断）、阻塞式 `Mutex`（所有权校验）与 `Semaphore`（P/V FIFO 直接移交） |
-| `src/fs/`、`src/loader/` | 文件访问和 ELF64 程序装载 | 预留文件访问及装载接口 |
+| `src/fs/`、`src/loader/` | 文件访问和 ELF64 程序装载 | FAT32 树形文件系统（BPB/目录树/簇链/VFS 读取）与 ELF64 解析装载器（W^X + `.bss` 清零） |
 | `src/lib/`、`src/user/` | 内核基础库、用户运行库和应用 | `src/lib/` 预留；`src/user/` 已实现输出、退出、内存、让权与查询类系统调用封装 |
 
 接口头文件按模块位于 `include/`。宿主机测试和异常自检源码在 `tests/`，QEMU 启动验证由 `scripts/test-boot.sh` 执行。新增内核实现时，将对应的 `.cpp` 或 `.S` 文件加入 Makefile 的源码列表。 [开发路线](../plan/roadmap.md)

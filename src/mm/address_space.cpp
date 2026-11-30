@@ -93,6 +93,42 @@ bool AddressSpace::allocate(size_t bytes, paging::UserPageAccess access, uintptr
     return allocate_region(bytes, access, false, virtual_address);
 }
 
+bool AddressSpace::map_fixed(uintptr_t virtual_address, size_t bytes, paging::UserPageAccess access) {
+    if (mode_ == Mode::invalid || bytes == 0 || bytes > SIZE_MAX - page_mask
+        || (virtual_address & page_mask) != 0) {
+        return false;
+    }
+    const size_t size = (bytes + page_mask) & ~page_mask;
+    if (virtual_address < begin_ || virtual_address > end_ || size > end_ - virtual_address) {
+        return false;
+    }
+    const uintptr_t end = virtual_address + size;
+
+    // 确认目标固定区间不与已登记区间重叠，再逐页建立映射；中途失败则完整回滚。
+    Region** slot = &regions_;
+    while (*slot != nullptr && (*slot)->base + (*slot)->size <= virtual_address) {
+        slot = &(*slot)->next;
+    }
+    if (*slot != nullptr && (*slot)->base < end) {
+        return false;
+    }
+
+    auto* storage = kmalloc(sizeof(Region));
+    if (storage == nullptr) {
+        return false;
+    }
+    for (uintptr_t page = virtual_address; page < end; page += paging::page_size) {
+        uintptr_t frame;
+        if (!paging::map_user_page(root_, page, access, frame)) {
+            unmap_range(virtual_address, page);
+            kfree(storage);
+            return false;
+        }
+    }
+    *slot = ::new (storage) Region{virtual_address, size, *slot, false};
+    return true;
+}
+
 bool AddressSpace::allocate_user(size_t bytes, uintptr_t& virtual_address) {
     return allocate_region(bytes, paging::UserPageAccess::read_write, true, virtual_address);
 }

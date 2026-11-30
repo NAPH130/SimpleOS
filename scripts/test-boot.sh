@@ -33,6 +33,10 @@ case "$scenario" in
         image=$build_dir/tests/sync.iso
         log=$build_dir/tests/sync-test.log
         ;;
+    fs)
+        image=$build_dir/tests/fs-elf.iso
+        log=$build_dir/tests/fs-elf.log
+        ;;
     *)
         echo "Unknown boot test: $scenario" >&2
         exit 2
@@ -40,9 +44,16 @@ case "$scenario" in
 esac
 
 status=0
-timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
-    -display none -serial file:"$log" -monitor none -no-reboot \
-    || status=$?
+if [ "$scenario" = fs ]; then
+    timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
+        -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=0 \
+        -display none -serial file:"$log" -monitor none -no-reboot \
+        || status=$?
+else
+    timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
+        -display none -serial file:"$log" -monitor none -no-reboot \
+        || status=$?
+fi
 if [ "$status" -ne 124 ]; then
     echo "QEMU exited before the timeout (exit $status):" >&2
     if [ -f "$log" ]; then cat "$log" >&2; fi
@@ -127,6 +138,36 @@ if [ "$scenario" != boot ]; then
         sync)
             exception='Synchronization primitives and bank simulation'
             expected_logs=$(printf '[\033[32mINFO\033[0m] SpinLock atomic and interrupt-save self-test passed.\r\n[\033[32mINFO\033[0m] Bank race condition reproduced without lock.\r\n[\033[32mINFO\033[0m] Bank P/V semaphore synchronization passed (balance=1500).\r\n[\033[32mINFO\033[0m] Mutex ownership and bank transfer invariant passed.\r\n[\033[32mINFO\033[0m] Counting semaphore producer-consumer passed.\r\n[\033[32mINFO\033[0m] Synchronization self-test frame reclamation passed.\r\n')
+            ;;
+        fs)
+            exception='FAT32 and ELF64 loader'
+            for pattern in \
+                "FAT32 Volume 'SIMPLEOS':" \
+                "FAT32 Directory Tree (/):" \
+                "DOCS/ (dir," \
+                "BIN/ (dir," \
+                "FAT cluster chain (" \
+                "ELF64 /BIN/HELLO.ELF:" \
+                "ELF64 /BIN/WORKER.ELF:" \
+                "PT_LOAD\[0\]:" \
+                "PT_LOAD\[1\]:" \
+                "ELF hello from FAT32" \
+                "ELF worker from FAT32" \
+                "FAT32 and ELF64 loader self-test passed."; do
+                if ! grep -q "$pattern" "$log"; then
+                    echo "Missing expected FAT32/ELF64 output ($pattern):" >&2
+                    cat "$log" >&2
+                    exit 1
+                fi
+            done
+            if grep -q '\[ERROR\]' "$log"; then
+                echo "Unexpected ERROR log in FAT32/ELF64 test:" >&2
+                cat "$log" >&2
+                exit 1
+            fi
+            cat "$log"
+            echo "$exception test passed."
+            exit 0
             ;;
     esac
     if [ -z "$rip" ] || [ "$(cat "$log")" != "$expected_logs" ]; then

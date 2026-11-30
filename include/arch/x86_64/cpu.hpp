@@ -17,6 +17,12 @@ inline uint8_t in8(uint16_t port) {
     return value;
 }
 
+inline uint16_t in16(uint16_t port) {
+    uint16_t value;
+    asm volatile("inw %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
 // 传统 ISA 设备配置间隙使用 0x80 诊断端口产生微秒级 I/O 延迟。
 inline void io_wait() {
     out8(0x80, 0);

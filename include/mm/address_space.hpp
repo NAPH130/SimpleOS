@@ -28,7 +28,10 @@ public:
     // bytes 向上取整到整页。成功时返回连续虚拟区间的起点，失败时保留输出值。
     [[nodiscard]] bool allocate(size_t bytes, x86_64::paging::UserPageAccess access,
                                 uintptr_t& virtual_address);
-    // 按 allocate 返回的起点释放整个区间。范围内的其他地址会被拒绝。
+    // 在指定的页对齐虚拟地址处映射整页区间，供 ELF64 装载固定虚拟地址段使用。
+    [[nodiscard]] bool map_fixed(uintptr_t virtual_address, size_t bytes,
+                                 x86_64::paging::UserPageAccess access);
+    // 按 allocate/map_fixed 对应的起点释放整个区间。范围内的其他地址会被拒绝。
     [[nodiscard]] bool release(uintptr_t virtual_address);
 
     // 系统调用分配可读写页，且只可释放通过该接口建立的区域。
