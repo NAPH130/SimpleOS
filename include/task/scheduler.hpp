@@ -24,6 +24,8 @@ struct SchedulerStats {
     uint64_t context_switches = 0;
     uint64_t preemptions = 0;
     uint64_t boost_count = 0;
+    uint64_t blocks = 0;
+    uint64_t wakeups = 0;
 };
 
 // 按指定策略初始化调度器并清空就绪队列。须在关中断且无正在运行调度循环时调用。
@@ -39,6 +41,13 @@ void run_scheduler();
 
 // 当前任务主动让出 CPU（由 sys_yield 或内核线程调用）。
 void yield();
+
+// 将当前任务置为阻塞状态并切回调度器。调用方须先在关中断状态下把当前任务挂入等待队列，
+// 并在保持 IF=0 的前提下调用本函数，避免丢失唤醒。
+void block_current();
+
+// 唤醒处于阻塞状态的任务并放回就绪队列；若任务并非阻塞状态则忽略。
+void wake_up(Process& process);
 
 // 由 PIT 时钟中断在发送 EOI 后调用，负责时间片记账、MLFQ 降级/防饥饿提升与抢占。
 void on_timer_tick();

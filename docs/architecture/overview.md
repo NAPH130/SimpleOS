@@ -33,8 +33,8 @@ SimpleOS 是面向操作系统课程实践的 x86_64 单体内核。当前可以
 | `src/kernel/` | 内核初始化、控制台及系统调用分发 | 启动入口、控制台、`sys_write`/`sys_exit`/`sys_alloc`/`sys_free`/`sys_yield`/`sys_get_pid`/`sys_get_ticks` |
 | `src/drivers/` | 串口、中断控制器和定时器等硬件驱动 | COM1 串口、8259A PIC、8254 PIT 周期定时器 |
 | `src/mm/` | 物理内存、内核堆和地址空间 | 物理页帧位图、内核堆与独立用户地址空间 |
-| `src/task/` | 进程管理与调度 | PCB、独立内核栈、协作与抢占式 RR、3 级 MLFQ（含防饥饿提升）与退出回收 |
-| `src/sync/` | 自旋锁、互斥锁和信号量 | 预留同步接口 |
+| `src/task/` | 进程管理与调度 | PCB、独立内核栈、协作与抢占式 RR、3 级 MLFQ（含防饥饿提升）、阻塞/唤醒与退出回收 |
+| `src/sync/` | 自旋锁、互斥锁和信号量 | `SpinLock`（原子+关中断）、阻塞式 `Mutex`（所有权校验）与 `Semaphore`（P/V FIFO 直接移交） |
 | `src/fs/`、`src/loader/` | 文件访问和 ELF64 程序装载 | 预留文件访问及装载接口 |
 | `src/lib/`、`src/user/` | 内核基础库、用户运行库和应用 | `src/lib/` 预留；`src/user/` 已实现输出、退出、内存、让权与查询类系统调用封装 |
 

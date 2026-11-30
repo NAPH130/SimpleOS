@@ -29,6 +29,10 @@ case "$scenario" in
         image=$build_dir/tests/sched-preempt.iso
         log=$build_dir/tests/sched-preempt.log
         ;;
+    sync)
+        image=$build_dir/tests/sync.iso
+        log=$build_dir/tests/sync-test.log
+        ;;
     *)
         echo "Unknown boot test: $scenario" >&2
         exit 2
@@ -119,6 +123,10 @@ if [ "$scenario" != boot ]; then
         sched-preempt)
             exception='Preemptive RR and MLFQ scheduler'
             expected_logs=$(printf '[\033[32mINFO\033[0m] Preemptive Round-Robin scheduling passed.\r\n[\033[32mINFO\033[0m] MLFQ demotion and priority boost passed.\r\n[\033[32mINFO\033[0m] Multi-task physical frame reclamation passed.\r\n')
+            ;;
+        sync)
+            exception='Synchronization primitives and bank simulation'
+            expected_logs=$(printf '[\033[32mINFO\033[0m] SpinLock atomic and interrupt-save self-test passed.\r\n[\033[32mINFO\033[0m] Bank race condition reproduced without lock.\r\n[\033[32mINFO\033[0m] Bank P/V semaphore synchronization passed (balance=1500).\r\n[\033[32mINFO\033[0m] Mutex ownership and bank transfer invariant passed.\r\n[\033[32mINFO\033[0m] Counting semaphore producer-consumer passed.\r\n[\033[32mINFO\033[0m] Synchronization self-test frame reclamation passed.\r\n')
             ;;
     esac
     if [ -z "$rip" ] || [ "$(cat "$log")" != "$expected_logs" ]; then

@@ -17,7 +17,7 @@ SOURCES := src/boot/limine.cpp src/kernel/main.cpp src/kernel/console.cpp src/dr
     src/drivers/pic.cpp src/drivers/pit.cpp src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp \
     src/arch/x86_64/idt.cpp src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp \
     src/mm/physical_frames.cpp src/mm/address_space.cpp src/mm/kernel_heap.cpp \
-    src/task/process.cpp src/task/scheduler.cpp
+    src/sync/primitives.cpp src/task/process.cpp src/task/scheduler.cpp
 ASM_SOURCES := src/arch/x86_64/trap_entry.S src/arch/x86_64/gdt_load.S \
     src/arch/x86_64/enter_user_mode.S src/arch/x86_64/switch_to.S
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
@@ -37,8 +37,11 @@ SCHED_TEST_OBJECTS := $(SCHED_TESTS:%=$(BUILD)/tests/scheduler/%_test.o)
 SCHED_TEST_ELFS := $(SCHED_TESTS:%=$(BUILD)/tests/sched-%.elf)
 SCHED_TEST_ISOS := $(SCHED_TEST_ELFS:.elf=.iso)
 SCHED_TEST_TARGETS := test-timer test-sched-coop test-sched-preempt
+SYNC_TEST_OBJECT := $(BUILD)/tests/sync/sync_test.o
+SYNC_TEST_ELF := $(BUILD)/tests/sync.elf
+SYNC_TEST_ISO := $(BUILD)/tests/sync.iso
 
-.PHONY: all build run test test-boot test-frames $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
+.PHONY: all build run test test-boot test-frames test-sync $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
 all: build
 build: $(BUILD)/simpleos.iso
 
@@ -67,7 +70,8 @@ $(BUILD)/user/%.o: src/user/%.cpp
 	$(CXX) $(USER_CXXFLAGS) -MMD -MP -c $< -o $@
 
 -include $(OBJECTS:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d) $(SYSCALL_USER_OBJECTS:.o=.d) \
-    $(SCHED_USER_OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) $(SCHED_TEST_OBJECTS:.o=.d)
+    $(SCHED_USER_OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) $(SCHED_TEST_OBJECTS:.o=.d) \
+    $(SYNC_TEST_OBJECT:.o=.d)
 
 $(BUILD)/tests/trap/syscall_user.bin: $(SYSCALL_USER_OBJECTS) tests/trap/syscall_user.ld Makefile
 	$(LD) -nostdlib --oformat=binary -T tests/trap/syscall_user.ld $(filter %.o,$^) -o $@
@@ -88,7 +92,8 @@ $(BUILD)/tests/trap-syscall.elf: $(BUILD)/tests/trap/syscall_user_blob.o
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
 $(SCHED_TEST_ELFS): $(BUILD)/tests/sched-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/scheduler/%_test.o
 $(BUILD)/tests/sched-coop.elf $(BUILD)/tests/sched-preempt.elf: $(BUILD)/tests/scheduler/sched_user_blob.o
-$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(FRAME_TEST_ELF) $(SCHED_TEST_ELFS): linker.ld Makefile
+$(SYNC_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(SYNC_TEST_OBJECT)
+$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(FRAME_TEST_ELF) $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 # 拉取固定提交，避免上游分支变化导致构建行为改变。
@@ -104,7 +109,8 @@ $(BUILD)/simpleos.iso: $(BUILD)/kernel.elf
 $(TRAP_TEST_ISOS): $(BUILD)/tests/trap-%.iso: $(BUILD)/tests/trap-%.elf
 $(FRAME_TEST_ISO): $(FRAME_TEST_ELF)
 $(SCHED_TEST_ISOS): $(BUILD)/tests/sched-%.iso: $(BUILD)/tests/sched-%.elf
-$(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS): Makefile src/boot/limine.conf $(LIMINE)/.ready
+$(SYNC_TEST_ISO): $(SYNC_TEST_ELF)
+$(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS) $(SYNC_TEST_ISO): Makefile src/boot/limine.conf $(LIMINE)/.ready
 	@mkdir -p $(@:.iso=-root)/boot/limine
 	cp $(filter %.elf,$^) $(@:.iso=-root)/boot/kernel.elf
 	cp src/boot/limine.conf $(@:.iso=-root)/boot/limine/limine.conf
@@ -121,7 +127,7 @@ $(BUILD)/tests/console_test: tests/console/console_test.cpp src/kernel/console.c
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Iinclude tests/console/console_test.cpp src/kernel/console.cpp -o $@
 
-test: $(BUILD)/tests/console_test test-boot test-frames $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
+test: $(BUILD)/tests/console_test test-boot test-frames test-sync $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
 	$(BUILD)/tests/console_test
 
 test-boot: build
@@ -129,6 +135,9 @@ test-boot: build
 
 test-frames: $(FRAME_TEST_ISO)
 	sh scripts/test-boot.sh frames $(BUILD)
+
+test-sync: $(SYNC_TEST_ISO)
+	sh scripts/test-boot.sh sync $(BUILD)
 
 test-timer: $(BUILD)/tests/sched-timer.iso
 	sh scripts/test-boot.sh timer $(BUILD)

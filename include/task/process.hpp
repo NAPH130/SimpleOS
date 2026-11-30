@@ -53,6 +53,7 @@ struct Process {
     x86_64::TaskContext context{};
 
     Process* next_ready = nullptr;
+    Process* next_waiter = nullptr;
 };
 
 // 创建用户进程控制块，接管已装载好的独立 AddressSpace，并为其分配独立内核栈与初始上下文。

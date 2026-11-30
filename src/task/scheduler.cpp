@@ -240,6 +240,35 @@ void yield() {
     }
 }
 
+void block_current() {
+    if (!scheduler_running || active_process == nullptr) {
+        kprintf_log(LogLevel::ERROR, "block_current called outside scheduler.\n");
+        x86_64::halt();
+    }
+    x86_64::disable_interrupts();
+    Process& current = *active_process;
+    current.state = ProcessState::blocked;
+    ++stats.blocks;
+    switch_back_to_scheduler(current);
+}
+
+void wake_up(Process& process) {
+    const bool had_interrupts = x86_64::interrupts_enabled();
+    x86_64::disable_interrupts();
+    if (process.state == ProcessState::blocked) {
+        ++stats.wakeups;
+        if (active_config.policy == Policy::round_robin) {
+            process.slice_remaining = sanitized_slice(active_config.rr_time_slice);
+        } else if (process.slice_remaining == 0) {
+            process.slice_remaining = slice_for_process(process);
+        }
+        push_to_policy_queue(process);
+    }
+    if (had_interrupts) {
+        x86_64::enable_interrupts();
+    }
+}
+
 void on_timer_tick() {
     if (!scheduler_running || active_process == nullptr) {
         return;

@@ -9,6 +9,7 @@
 | 物理内存接管、4 KiB 页帧位图与内核堆怎样实现 | [内存管理架构](architecture/memory.md) |
 | 用户虚拟地址怎样动态映射、使用和回收 | [动态用户页映射](architecture/user-paging.md) |
 | 多任务 PCB、上下文切换、PIT 时钟与 RR/MLFQ 调度怎样实现 | [任务管理与调度架构](architecture/scheduler.md) |
+| 自旋锁、互斥锁、P/V 信号量与银行并发仿真怎样实现 | [同步与互斥架构](architecture/sync.md) |
 | CPU 异常如何处理、系统调用怎样进入内核，以及怎样读诊断日志 | [Trap 功能介绍](architecture/trap.md) |
 | `kprintf` 支持哪些格式、怎样打印分级日志 | [内核控制台](architecture/console.md) |
 | 接下来做什么、各阶段怎样验收 | [开发路线与阶段验收](plan/roadmap.md) |

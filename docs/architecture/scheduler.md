@@ -12,6 +12,7 @@ flowchart TD
     U -->|"sys_yield / PIT 抢占 / sys_exit / 用户致命异常"| SW2["switch_to(&current->context, &scheduler_context)"]
     SW2 -->|"切回内核 CR3 与默认 RSP0"| C{"返回状态"}
     C -->|"ready"| Q["按 RR 或 MLFQ 策略重入队（含防饥饿提升）"]
+    C -->|"blocked"| B["停留在同步等待队列，等待 wake_up() 重新入队"]
     C -->|"exited"| F["回收 AddressSpace 与内核栈页帧"]
     Q --> S
     F --> S
@@ -28,7 +29,7 @@ flowchart TD
 
 `switch_to(TaskContext* current, const TaskContext* next)` 在关中断状态下运行，只需按 System V AMD64 ABI 保存和恢复 `rbx`、`rbp`、`r12`–`r15` 以及栈顶指针 `rsp`，末尾 `ret` 即从目标内核栈继续执行。
 
-调度器采用中心切换（Hub-Switch）模型：任务在 `yield()`、时钟抢占或 `exit_current()` 时统一先切换回 `scheduler_context`（运行在引导内核栈和内核页表下），再由 `run_scheduler()` 统一切回内核 `CR3` 与默认 `TSS.RSP0`，并完成重入队或资源回收。这样可以避免任务在自身内核栈和自身页表上释放自己的页表根和栈页帧。 [调度实现](../../src/task/scheduler.cpp)
+调度器采用中心切换（Hub-Switch）模型：任务在 `yield()`、时钟抢占、`block_current()` 或 `exit_current()` 时统一先切换回 `scheduler_context`（运行在引导内核栈和内核页表下），再由 `run_scheduler()` 统一切回内核 `CR3` 与默认 `TSS.RSP0`，并完成重入队、保持阻塞等待或资源回收。这样可以避免任务在自身内核栈和自身页表上释放自己的页表根和栈页帧。`wake_up(Process&)` 供同步原语将阻塞任务放回就绪队列。 [调度实现](../../src/task/scheduler.cpp) · [同步与互斥架构](sync.md)
 
 ## 硬件定时器与抢占链路
 
