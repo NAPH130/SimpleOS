@@ -13,8 +13,8 @@ SimpleOS 已完成全部 **6 个课程核心与进阶阶段** 以及 **高端拓
 | 3. 内存管理 | 区分内核与用户空间并将用户程序拷贝至用户空间运行（基线仅要求可变分区） | 已完成（含分页进阶） | 物理页帧位图分配器（含连续页与统计）、内核堆（拆分/双向合并/空段归还）、独立 4/5 级硬件分页（高半区共享 + NX + 失败回滚）、`AddressSpace` 区间与固定段映射。 | `make test-frames`、`make test-syscall` |
 | 4. 调度算法 | 建立多个独立用户程序并提供调度 | 已完成（含 MLFQ 进阶） | `Process` PCB 与 16 KiB 独立内核栈、`switch_to` 汇编切换、协作式 `sys_yield`、PIT 抢占式时间片轮转（RR）、3 级 MLFQ（含防作弊记账与防饥饿 Priority Boost）与阻塞/唤醒队列。 | `make test-sched-coop`、`make test-sched-preempt` |
 | 5. 同步与互斥 | 仿真 P-V 操作，解决银行账户存取款并发锁问题 | 已完成（含计数信号量与互斥锁进阶） | `SpinLock`（原子+保存/恢复 `IF`）、阻塞式 `Semaphore`（FIFO 直接移交防饥饿 P/V）、带所有权校验的 `Mutex`，以及无锁银行竞态 vs P/V 银行存取款、`Mutex` 转账守恒与生产者-消费者流水队列仿真。 | `make test-sync` |
-| 6. 文件系统与 ELF64 | 选取文件显示头信息与内部组织结构（FAT32、ELF） | 已完成（含 ATA 驱动与 ELF 装载进阶） | ATA PIO 主盘只读驱动、标准 FAT32 树形文件系统（BPB 头、目录树遍历、多簇 FAT 链与 VFS 读取）、ELF64 文件头/程序头展示与 W^X `PT_LOAD` 装载并发执行。 | `make test-fs` |
-| 拓展（高端加分，6 分） | GUI、安全、SMP/网络、分布式等拓展能力 | 已完成 | Limine 32 位线性帧缓冲 **GUI 监控桌面 + 内嵌交互控制台二合一**（顶部状态栏、实时内存与调度监控卡片、FAT32 面板、ANSI 彩色终端、PS/2 键盘与串口双路输入及 17 条标准 POSIX/Linux 命令）。 | `make test-gui`、`make run-gui`、`make run` |
+| 6. 文件系统与 ELF64 | 选取文件显示头信息与内部组织结构（FAT32、ELF） | 已完成（含 ATA 读写与 ELF 装载进阶） | ATA PIO 主盘读写驱动、标准 FAT32 树形文件系统（BPB 头、目录树、多簇 FAT 链、文件/目录创建、编辑写入与删除）、ELF64 文件头/程序头展示与 W^X `PT_LOAD` 装载并发执行。 | `make test-fs`、`make test-gui` |
+| 拓展（高端加分，6 分） | GUI、安全、SMP/网络、分布式等拓展能力 | 已完成 | Limine 32 位线性帧缓冲 **白色双栏桌面（左侧 FAT32 图形文件管理器与预览/编辑器 + 右侧标准交互 Shell）**，支持 `Tab` 焦点切换、图形界面新建/打开/编辑/删除/运行 ELF 及 20 条标准 POSIX/Linux 命令。 | `make test-gui`、`make run-gui`、`make run` |
 
 ## 后续可选扩展
 

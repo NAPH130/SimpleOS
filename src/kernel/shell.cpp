@@ -143,22 +143,22 @@ void cmd_help() {
     kprintf("Available standard commands:\n");
     kprintf("  help                 Show this command list\n");
     kprintf("  clear                Clear terminal screen\n");
-    kprintf("  echo <text...>       Print text to terminal\n");
+    kprintf("  echo <text> [> file] Print text or write text into file\n");
     kprintf("  uname [-a]           Print kernel and architecture info\n");
     kprintf("  uptime               Print system ticks and uptime\n");
     kprintf("  free                 Show physical memory usage\n");
     kprintf("  ps                   Show scheduler policy and task stats\n");
-    kprintf("  pwd                  Print current working directory\n");
-    kprintf("  cd [path]            Change working directory\n");
-    kprintf("  ls [path]            List directory entries\n");
-    kprintf("  tree [path]          Display FAT32 directory tree\n");
+    kprintf("  pwd / cd [path]      Print or change working directory\n");
+    kprintf("  ls / tree [path]     List entries or display FAT32 tree\n");
+    kprintf("  touch <file>         Create an empty file on FAT32\n");
+    kprintf("  mkdir <dir>          Create a directory on FAT32\n");
+    kprintf("  rm <path>            Remove a file or empty directory\n");
     kprintf("  cat <file>           Print file contents\n");
-    kprintf("  stat <path>          Show FAT32 metadata and cluster chain\n");
-    kprintf("  df                   Show mounted FAT32 volume header (BPB)\n");
-    kprintf("  readelf <file>       Display ELF64 header and PT_LOAD table\n");
-    kprintf("  exec <file>          Load and run ELF64 executable in Ring 3\n");
-    kprintf("  poweroff / shutdown  Power off the virtual machine (ACPI S5)\n");
-    kprintf("  halt                 Halt CPU\n");
+    kprintf("  stat <path> / df     Show FAT32 entry/clusters or BPB\n");
+    kprintf("  readelf <file>       Display ELF64 header and PT_LOAD\n");
+    kprintf("  exec <file>          Load and run ELF64 in Ring 3\n");
+    kprintf("  poweroff / shutdown  Power off VM (ACPI S5)\n");
+    kprintf("  halt                 Halt CPU  (GUI: press Tab for Files)\n");
 }
 
 void cmd_clear() {
@@ -166,9 +166,58 @@ void cmd_clear() {
     gui::desktop::terminal_clear();
 }
 
+void cmd_echo(int argc, char* argv[]) {
+    // 支持标准重定向语法：echo hello world > FILE.TXT
+    int redirect = -1;
+    for (int i = 1; i < argc; ++i) {
+        if (str_eq(argv[i], ">")) {
+            redirect = i;
+            break;
+        }
+    }
+    if (redirect >= 1) {
+        if (redirect + 1 >= argc) {
+            kprintf("echo: missing target file after '>'\n");
+            return;
+        }
+        if (!fs::fat32::is_mounted()) {
+            kprintf("echo: no filesystem mounted\n");
+            return;
+        }
+        char target[max_path_len]{};
+        if (!resolve_path(argv[redirect + 1], target)) {
+            kprintf("echo: invalid target path\n");
+            return;
+        }
+        char payload[256]{};
+        size_t pos = 0;
+        for (int i = 1; i < redirect; ++i) {
+            if (i > 1 && pos + 2 < sizeof(payload)) {
+                payload[pos++] = ' ';
+            }
+            for (const char* s = argv[i]; *s != '\0' && pos + 2 < sizeof(payload); ++s) {
+                payload[pos++] = *s;
+            }
+        }
+        payload[pos++] = '\n';
+        if (!fs::fat32::write_file(target, payload, pos)) {
+            kprintf("echo: cannot write %s (use 8.3 name)\n", target);
+            return;
+        }
+        gui::desktop::refresh_files();
+        return;
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        if (i > 1) kprintf(" ");
+        kprintf("%s", argv[i]);
+    }
+    kprintf("\n");
+}
+
 void cmd_uname(int argc, char* argv[]) {
     if (argc >= 2 && str_eq(argv[1], "-a")) {
-        kprintf("SimpleOS simpleos 0.6.0 x86_64 freestanding-cpp17\n");
+        kprintf("SimpleOS simpleos 0.7.0 x86_64 freestanding-cpp17\n");
     } else {
         kprintf("SimpleOS\n");
     }
@@ -212,30 +261,6 @@ void cmd_ps() {
             static_cast<unsigned>(stats.wakeups));
 }
 
-void cmd_cd(const char* arg) {
-    if (!fs::fat32::is_mounted()) {
-        kprintf("cd: no filesystem mounted\n");
-        return;
-    }
-    char target[max_path_len]{};
-    if (!resolve_path(arg != nullptr ? arg : "/", target)) {
-        kprintf("cd: invalid path\n");
-        return;
-    }
-    fs::fat32::EntryInfo info{};
-    if (!fs::fat32::lookup(target, info) || !info.is_directory) {
-        kprintf("cd: %s: not a directory\n", target);
-        return;
-    }
-    for (size_t i = 0; i < max_path_len; ++i) {
-        cwd[i] = target[i];
-        if (target[i] == '\0') {
-            break;
-        }
-    }
-    gui::desktop::set_terminal_cwd(cwd);
-}
-
 void cmd_ls(const char* arg) {
     if (!fs::fat32::is_mounted()) {
         kprintf("ls: no filesystem mounted\n");
@@ -264,6 +289,77 @@ void cmd_tree(const char* arg) {
     if (!fs::fat32::dump_directory_tree(target)) {
         kprintf("tree: cannot traverse %s\n", target);
     }
+}
+
+void cmd_touch(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("touch: missing file operand\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("touch: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("touch: invalid path\n");
+        return;
+    }
+    fs::fat32::EntryInfo existing{};
+    if (fs::fat32::lookup(target, existing)) {
+        return; // 已存在时按 POSIX touch 语义保持不变。
+    }
+    if (!fs::fat32::create_file(target)) {
+        kprintf("touch: cannot create %s (use 8.3 name)\n", target);
+        return;
+    }
+    gui::desktop::refresh_files();
+}
+
+void cmd_mkdir(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("mkdir: missing directory operand\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("mkdir: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("mkdir: invalid path\n");
+        return;
+    }
+    if (!fs::fat32::create_directory(target)) {
+        kprintf("mkdir: cannot create %s (exists or invalid 8.3 name)\n", target);
+        return;
+    }
+    gui::desktop::refresh_files();
+}
+
+void cmd_rm(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("rm: missing path operand\n");
+        return;
+    }
+    if (!fs::fat32::is_mounted()) {
+        kprintf("rm: no filesystem mounted\n");
+        return;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(arg, target)) {
+        kprintf("rm: invalid path\n");
+        return;
+    }
+    if (str_eq(target, cwd)) {
+        kprintf("rm: cannot remove current working directory\n");
+        return;
+    }
+    if (!fs::fat32::remove(target)) {
+        kprintf("rm: cannot remove %s (not found or non-empty dir)\n", target);
+        return;
+    }
+    gui::desktop::refresh_files();
 }
 
 void cmd_cat(const char* arg) {
@@ -363,7 +459,45 @@ void cmd_readelf(const char* arg) {
     }
 }
 
-void cmd_exec(const char* arg) {
+bool read_next_char(char& out) {
+    return drivers::keyboard::try_read_char(out) || serial::try_read_char(out);
+}
+
+}
+
+void init() {
+    cwd[0] = '/';
+    cwd[1] = '\0';
+    gui::desktop::set_terminal_cwd(cwd);
+}
+
+const char* current_dir() {
+    return cwd;
+}
+
+bool change_dir(const char* path) {
+    if (!fs::fat32::is_mounted()) {
+        return false;
+    }
+    char target[max_path_len]{};
+    if (!resolve_path(path != nullptr ? path : "/", target)) {
+        return false;
+    }
+    fs::fat32::EntryInfo info{};
+    if (!fs::fat32::lookup(target, info) || !info.is_directory) {
+        return false;
+    }
+    for (size_t i = 0; i < max_path_len; ++i) {
+        cwd[i] = target[i];
+        if (target[i] == '\0') {
+            break;
+        }
+    }
+    gui::desktop::set_terminal_cwd(cwd);
+    return true;
+}
+
+void run_elf(const char* arg) {
     if (arg == nullptr) {
         kprintf("exec: missing ELF executable path\n");
         return;
@@ -431,18 +565,6 @@ void cmd_exec(const char* arg) {
     kprintf("[process exited with status %d]\n", status);
 }
 
-bool read_next_char(char& out) {
-    return drivers::keyboard::try_read_char(out) || serial::try_read_char(out);
-}
-
-}
-
-void init() {
-    cwd[0] = '/';
-    cwd[1] = '\0';
-    gui::desktop::set_terminal_cwd(cwd);
-}
-
 bool execute_line(const char* line) {
     if (line == nullptr) {
         return true;
@@ -483,11 +605,7 @@ bool execute_line(const char* line) {
     } else if (str_eq(cmd, "clear")) {
         cmd_clear();
     } else if (str_eq(cmd, "echo")) {
-        for (int i = 1; i < argc; ++i) {
-            if (i > 1) kprintf(" ");
-            kprintf("%s", argv[i]);
-        }
-        kprintf("\n");
+        cmd_echo(argc, argv);
     } else if (str_eq(cmd, "uname")) {
         cmd_uname(argc, argv);
     } else if (str_eq(cmd, "uptime")) {
@@ -499,11 +617,20 @@ bool execute_line(const char* line) {
     } else if (str_eq(cmd, "pwd")) {
         kprintf("%s\n", cwd);
     } else if (str_eq(cmd, "cd")) {
-        cmd_cd(argc >= 2 ? argv[1] : "/");
+        const char* arg = argc >= 2 ? argv[1] : "/";
+        if (!change_dir(arg)) {
+            kprintf("cd: %s: not a directory\n", arg);
+        }
     } else if (str_eq(cmd, "ls")) {
         cmd_ls(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "tree")) {
         cmd_tree(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "touch")) {
+        cmd_touch(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "mkdir")) {
+        cmd_mkdir(argc >= 2 ? argv[1] : nullptr);
+    } else if (str_eq(cmd, "rm")) {
+        cmd_rm(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "cat")) {
         cmd_cat(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "stat")) {
@@ -513,7 +640,7 @@ bool execute_line(const char* line) {
     } else if (str_eq(cmd, "readelf")) {
         cmd_readelf(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "exec")) {
-        cmd_exec(argc >= 2 ? argv[1] : nullptr);
+        run_elf(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown")) {
         kprintf_log(LogLevel::INFO, "Powering off SimpleOS...\n");
         x86_64::poweroff();
@@ -521,7 +648,7 @@ bool execute_line(const char* line) {
         kprintf_log(LogLevel::INFO, "System halting by user request.\n");
         return false;
     } else if (cmd[0] == '/' || ends_with_elf(cmd)) {
-        cmd_exec(cmd);
+        run_elf(cmd);
     } else {
         kprintf("simpleos: %s: command not found (try 'help')\n", cmd);
     }
@@ -548,6 +675,18 @@ bool execute_line(const char* line) {
                 gui::desktop::refresh_status();
             }
             x86_64::halt_once();
+            continue;
+        }
+
+        // 图形模式下按 Tab 在右侧 Shell 与左侧文件管理器间一键切换焦点。
+        if (ch == '\t' && gui::desktop::is_active()) {
+            gui::desktop::toggle_focus();
+            continue;
+        }
+
+        if (gui::desktop::is_active()
+            && gui::desktop::current_focus() == gui::desktop::Focus::files) {
+            gui::desktop::handle_file_manager_key(ch);
             continue;
         }
 

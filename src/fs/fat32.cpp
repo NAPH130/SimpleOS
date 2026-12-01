@@ -58,11 +58,19 @@ static_assert(sizeof(DirEntry) == 32);
 
 constexpr uint8_t attr_volume_id = 0x08;
 constexpr uint8_t attr_directory = 0x10;
+constexpr uint8_t attr_archive = 0x20;
 constexpr uint8_t attr_lfn = 0x0f;
 constexpr uint32_t fat_entry_mask = 0x0fffffffu;
 constexpr uint32_t fat_eoc_min = 0x0ffffff8u;
+constexpr uint32_t fat_eoc_value = 0x0fffffffu;
 constexpr uint32_t fat_bad_cluster = 0x0ffffff7u;
 constexpr size_t max_tree_depth = 8;
+
+struct EntryLocation {
+    uint32_t sector_lba = 0;
+    size_t slot_index = 0;
+    DirEntry raw{};
+};
 
 bool mounted = false;
 VolumeInfo vol{};
@@ -100,6 +108,177 @@ bool next_cluster(uint32_t cluster, uint32_t& next) {
         | (static_cast<uint32_t>(sector[entry_offset + 2]) << 16)
         | (static_cast<uint32_t>(sector[entry_offset + 3]) << 24);
     next = raw & fat_entry_mask;
+    return true;
+}
+
+bool write_fat_entry(uint32_t cluster, uint32_t value) {
+    if (!valid_cluster(cluster)) {
+        return false;
+    }
+    const uint32_t fat_offset = cluster * 4;
+    const uint32_t rel_sector = fat_offset / drivers::ata::sector_size;
+    const size_t entry_offset = fat_offset % drivers::ata::sector_size;
+    uint8_t sector[drivers::ata::sector_size]{};
+
+    for (uint8_t fat_idx = 0; fat_idx < vol.fat_count; ++fat_idx) {
+        const uint32_t lba = vol.first_fat_lba + fat_idx * vol.fat_size_sectors + rel_sector;
+        if (!drivers::ata::read_sector(lba, sector)) {
+            return false;
+        }
+        const uint32_t old_val = static_cast<uint32_t>(sector[entry_offset])
+            | (static_cast<uint32_t>(sector[entry_offset + 1]) << 8)
+            | (static_cast<uint32_t>(sector[entry_offset + 2]) << 16)
+            | (static_cast<uint32_t>(sector[entry_offset + 3]) << 24);
+        const uint32_t updated = (old_val & ~fat_entry_mask) | (value & fat_entry_mask);
+        sector[entry_offset + 0] = static_cast<uint8_t>(updated & 0xffu);
+        sector[entry_offset + 1] = static_cast<uint8_t>((updated >> 8) & 0xffu);
+        sector[entry_offset + 2] = static_cast<uint8_t>((updated >> 16) & 0xffu);
+        sector[entry_offset + 3] = static_cast<uint8_t>((updated >> 24) & 0xffu);
+        if (!drivers::ata::write_sector(lba, sector)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool zero_cluster(uint32_t cluster) {
+    if (!valid_cluster(cluster)) {
+        return false;
+    }
+    uint8_t zeros[drivers::ata::sector_size]{};
+    const uint32_t base_lba = cluster_to_lba(cluster);
+    for (uint8_t sec = 0; sec < vol.sectors_per_cluster; ++sec) {
+        if (!drivers::ata::write_sector(base_lba + sec, zeros)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool allocate_cluster(uint32_t& out_cluster) {
+    uint8_t sector[drivers::ata::sector_size]{};
+    constexpr size_t entries_per_sector = drivers::ata::sector_size / 4;
+    for (uint32_t sec = 0; sec < vol.fat_size_sectors; ++sec) {
+        if (!drivers::ata::read_sector(vol.first_fat_lba + sec, sector)) {
+            return false;
+        }
+        for (size_t idx = 0; idx < entries_per_sector; ++idx) {
+            const uint32_t cluster = sec * static_cast<uint32_t>(entries_per_sector)
+                + static_cast<uint32_t>(idx);
+            if (!valid_cluster(cluster)) {
+                continue;
+            }
+            const size_t off = idx * 4;
+            const uint32_t val = (static_cast<uint32_t>(sector[off])
+                | (static_cast<uint32_t>(sector[off + 1]) << 8)
+                | (static_cast<uint32_t>(sector[off + 2]) << 16)
+                | (static_cast<uint32_t>(sector[off + 3]) << 24)) & fat_entry_mask;
+            if (val == 0) {
+                if (!write_fat_entry(cluster, fat_eoc_value) || !zero_cluster(cluster)) {
+                    return false;
+                }
+                out_cluster = cluster;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool free_cluster_chain(uint32_t start_cluster) {
+    if (start_cluster == 0) {
+        return true;
+    }
+    uint32_t cluster = start_cluster;
+    uint32_t visited = 0;
+    while (valid_cluster(cluster) && visited < vol.cluster_count) {
+        uint32_t next = 0;
+        if (!next_cluster(cluster, next)) {
+            return false;
+        }
+        if (!write_fat_entry(cluster, 0)) {
+            return false;
+        }
+        if (next >= fat_eoc_min || next == fat_bad_cluster || next < 2) {
+            return true;
+        }
+        cluster = next;
+        ++visited;
+    }
+    return true;
+}
+
+bool split_parent_and_leaf(const char* path, char (&parent)[128], uint8_t (&leaf_83)[11]) {
+    if (path == nullptr || path[0] == '\0') {
+        return false;
+    }
+    size_t len = 0;
+    while (path[len] != '\0') {
+        ++len;
+    }
+    while (len > 1 && path[len - 1] == '/') {
+        --len;
+    }
+    if (len == 0 || (len == 1 && path[0] == '/')) {
+        return false; // 不允许对根目录本身执行创建/删除。
+    }
+    size_t slash = len;
+    while (slash > 0 && path[slash - 1] != '/') {
+        --slash;
+    }
+    const char* leaf = path + slash;
+    const size_t leaf_len = len - slash;
+    if (leaf_len == 0 || (leaf_len == 1 && leaf[0] == '.')
+        || (leaf_len == 2 && leaf[0] == '.' && leaf[1] == '.')) {
+        return false;
+    }
+
+    // 校验 8.3 短文件名并禁止特殊字符。
+    for (size_t i = 0; i < leaf_len; ++i) {
+        const char c = leaf[i];
+        if (c == ' ' || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?'
+            || c == '"' || c == '<' || c == '>' || c == '|') {
+            return false;
+        }
+    }
+
+    if (slash == 0 || slash == 1) {
+        parent[0] = '/';
+        parent[1] = '\0';
+    } else {
+        if (slash >= sizeof(parent)) {
+            return false;
+        }
+        for (size_t i = 0; i < slash - 1; ++i) {
+            parent[i] = path[i];
+        }
+        parent[slash - 1] = '\0';
+    }
+
+    // 使用与 lookup 一致的 8.3 编码规则。
+    for (size_t i = 0; i < 11; ++i) {
+        leaf_83[i] = ' ';
+    }
+    size_t dot = leaf_len;
+    for (size_t i = 0; i < leaf_len; ++i) {
+        if (leaf[i] == '.') {
+            if (dot != leaf_len) {
+                return false;
+            }
+            dot = i;
+        }
+    }
+    const size_t base_len = dot;
+    const size_t ext_len = dot < leaf_len ? (leaf_len - dot - 1) : 0;
+    if (base_len == 0 || base_len > 8 || ext_len > 3) {
+        return false;
+    }
+    for (size_t i = 0; i < base_len; ++i) {
+        leaf_83[i] = static_cast<uint8_t>(to_upper(leaf[i]));
+    }
+    for (size_t i = 0; i < ext_len; ++i) {
+        leaf_83[8 + i] = static_cast<uint8_t>(to_upper(leaf[dot + 1 + i]));
+    }
     return true;
 }
 
@@ -186,7 +365,7 @@ EntryInfo decode_entry(const DirEntry& raw) {
     return info;
 }
 
-bool find_in_directory(uint32_t dir_cluster, const uint8_t (&target)[11], EntryInfo& out) {
+bool find_in_directory_loc(uint32_t dir_cluster, const uint8_t (&target)[11], EntryLocation& loc) {
     uint32_t cluster = dir_cluster;
     uint32_t visited = 0;
     uint8_t sector[drivers::ata::sector_size]{};
@@ -202,32 +381,120 @@ bool find_in_directory(uint32_t dir_cluster, const uint8_t (&target)[11], EntryI
             for (size_t i = 0; i < count; ++i) {
                 const uint8_t first = entries[i].name[0];
                 if (first == 0x00) {
-                    return false; // 目录表结束标记。
+                    return false;
                 }
                 if (first == 0xe5 || entries[i].attr == attr_lfn
                     || (entries[i].attr & attr_volume_id) != 0) {
                     continue;
                 }
                 if (names_equal(entries[i].name, target)) {
-                    out = decode_entry(entries[i]);
+                    loc.sector_lba = base_lba + sec;
+                    loc.slot_index = i;
+                    loc.raw = entries[i];
                     return true;
                 }
             }
         }
         uint32_t next = 0;
-        if (!next_cluster(cluster, next)) {
-            return false;
-        }
-        if (next >= fat_eoc_min) {
-            return false;
-        }
-        if (next == fat_bad_cluster) {
+        if (!next_cluster(cluster, next) || next >= fat_eoc_min || next == fat_bad_cluster) {
             return false;
         }
         cluster = next;
         ++visited;
     }
     return false;
+}
+
+bool find_in_directory(uint32_t dir_cluster, const uint8_t (&target)[11], EntryInfo& out) {
+    EntryLocation loc{};
+    if (!find_in_directory_loc(dir_cluster, target, loc)) {
+        return false;
+    }
+    out = decode_entry(loc.raw);
+    return true;
+}
+
+bool add_dir_entry(uint32_t dir_cluster, const DirEntry& entry) {
+    uint32_t cluster = dir_cluster;
+    uint32_t last_cluster = dir_cluster;
+    uint32_t visited = 0;
+    uint8_t sector[drivers::ata::sector_size]{};
+
+    while (valid_cluster(cluster) && visited < vol.cluster_count) {
+        last_cluster = cluster;
+        const uint32_t base_lba = cluster_to_lba(cluster);
+        for (uint8_t sec = 0; sec < vol.sectors_per_cluster; ++sec) {
+            if (!drivers::ata::read_sector(base_lba + sec, sector)) {
+                return false;
+            }
+            auto* entries = reinterpret_cast<DirEntry*>(sector);
+            const size_t count = drivers::ata::sector_size / sizeof(DirEntry);
+            for (size_t i = 0; i < count; ++i) {
+                if (entries[i].name[0] == 0x00 || entries[i].name[0] == 0xe5) {
+                    entries[i] = entry;
+                    return drivers::ata::write_sector(base_lba + sec, sector);
+                }
+            }
+        }
+        uint32_t next = 0;
+        if (!next_cluster(cluster, next) || next == fat_bad_cluster) {
+            return false;
+        }
+        if (next >= fat_eoc_min) {
+            uint32_t extra = 0;
+            if (!allocate_cluster(extra) || !write_fat_entry(last_cluster, extra)) {
+                return false;
+            }
+            const uint32_t new_lba = cluster_to_lba(extra);
+            if (!drivers::ata::read_sector(new_lba, sector)) {
+                return false;
+            }
+            reinterpret_cast<DirEntry*>(sector)[0] = entry;
+            return drivers::ata::write_sector(new_lba, sector);
+        }
+        cluster = next;
+        ++visited;
+    }
+    return false;
+}
+
+bool is_directory_empty(uint32_t dir_cluster) {
+    uint32_t cluster = dir_cluster;
+    uint32_t visited = 0;
+    uint8_t sector[drivers::ata::sector_size]{};
+    while (valid_cluster(cluster) && visited < vol.cluster_count) {
+        const uint32_t base_lba = cluster_to_lba(cluster);
+        for (uint8_t sec = 0; sec < vol.sectors_per_cluster; ++sec) {
+            if (!drivers::ata::read_sector(base_lba + sec, sector)) {
+                return false;
+            }
+            const auto* entries = reinterpret_cast<const DirEntry*>(sector);
+            const size_t count = drivers::ata::sector_size / sizeof(DirEntry);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t first = entries[i].name[0];
+                if (first == 0x00) {
+                    return true;
+                }
+                if (first == 0xe5 || entries[i].attr == attr_lfn
+                    || (entries[i].attr & attr_volume_id) != 0) {
+                    continue;
+                }
+                const EntryInfo item = decode_entry(entries[i]);
+                if (item.name[0] == '.' && (item.name[1] == '\0'
+                    || (item.name[1] == '.' && item.name[2] == '\0'))) {
+                    continue;
+                }
+                return false;
+            }
+        }
+        uint32_t next = 0;
+        if (!next_cluster(cluster, next) || next >= fat_eoc_min || next == fat_bad_cluster) {
+            return true;
+        }
+        cluster = next;
+        ++visited;
+    }
+    return true;
 }
 
 void dump_dir_recursive(uint32_t dir_cluster, size_t depth) {
@@ -395,6 +662,261 @@ bool lookup(const char* path, EntryInfo& info) {
         current_dir = found.first_cluster;
     }
     return false;
+}
+
+bool list_entries(const char* dir_path, EntryInfo* out_entries,
+                  size_t max_entries, size_t& out_count) {
+    out_count = 0;
+    if (!mounted || dir_path == nullptr || out_entries == nullptr) {
+        return false;
+    }
+    EntryInfo dir{};
+    if (!lookup(dir_path, dir) || !dir.is_directory) {
+        return false;
+    }
+
+    uint32_t cluster = dir.first_cluster;
+    uint32_t visited = 0;
+    uint8_t sector[drivers::ata::sector_size]{};
+
+    while (valid_cluster(cluster) && visited < vol.cluster_count) {
+        const uint32_t base_lba = cluster_to_lba(cluster);
+        for (uint8_t sec = 0; sec < vol.sectors_per_cluster; ++sec) {
+            if (!drivers::ata::read_sector(base_lba + sec, sector)) {
+                return false;
+            }
+            const auto* entries = reinterpret_cast<const DirEntry*>(sector);
+            const size_t count = drivers::ata::sector_size / sizeof(DirEntry);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t first = entries[i].name[0];
+                if (first == 0x00) {
+                    return true;
+                }
+                if (first == 0xe5 || entries[i].attr == attr_lfn
+                    || (entries[i].attr & attr_volume_id) != 0) {
+                    continue;
+                }
+                const EntryInfo item = decode_entry(entries[i]);
+                if (item.name[0] == '.' && (item.name[1] == '\0'
+                    || (item.name[1] == '.' && item.name[2] == '\0'))) {
+                    continue;
+                }
+                if (out_count < max_entries) {
+                    out_entries[out_count++] = item;
+                }
+            }
+        }
+        uint32_t next = 0;
+        if (!next_cluster(cluster, next) || next >= fat_eoc_min || next == fat_bad_cluster) {
+            return true;
+        }
+        cluster = next;
+        ++visited;
+    }
+    return true;
+}
+
+bool create_file(const char* path) {
+    if (!mounted) {
+        return false;
+    }
+    char parent_path[128]{};
+    uint8_t leaf[11]{};
+    if (!split_parent_and_leaf(path, parent_path, leaf)) {
+        return false;
+    }
+    EntryInfo parent{};
+    if (!lookup(parent_path, parent) || !parent.is_directory) {
+        return false;
+    }
+    EntryInfo existing{};
+    if (find_in_directory(parent.first_cluster, leaf, existing)) {
+        return false;
+    }
+
+    DirEntry entry{};
+    for (size_t i = 0; i < 11; ++i) {
+        entry.name[i] = leaf[i];
+    }
+    entry.attr = attr_archive;
+    entry.first_cluster_high = 0;
+    entry.first_cluster_low = 0;
+    entry.file_size = 0;
+    return add_dir_entry(parent.first_cluster, entry);
+}
+
+bool create_directory(const char* path) {
+    if (!mounted) {
+        return false;
+    }
+    char parent_path[128]{};
+    uint8_t leaf[11]{};
+    if (!split_parent_and_leaf(path, parent_path, leaf)) {
+        return false;
+    }
+    EntryInfo parent{};
+    if (!lookup(parent_path, parent) || !parent.is_directory) {
+        return false;
+    }
+    EntryInfo existing{};
+    if (find_in_directory(parent.first_cluster, leaf, existing)) {
+        return false;
+    }
+
+    uint32_t new_cluster = 0;
+    if (!allocate_cluster(new_cluster)) {
+        return false;
+    }
+
+    // 写入标准 FAT32 子目录的 "." 与 ".." 两项（指向根目录时 ".." 簇号按规范写 0）。
+    uint8_t sector[drivers::ata::sector_size]{};
+    auto* init_entries = reinterpret_cast<DirEntry*>(sector);
+    for (size_t i = 0; i < 11; ++i) {
+        init_entries[0].name[i] = ' ';
+        init_entries[1].name[i] = ' ';
+    }
+    init_entries[0].name[0] = '.';
+    init_entries[0].attr = attr_directory;
+    init_entries[0].first_cluster_high = static_cast<uint16_t>(new_cluster >> 16);
+    init_entries[0].first_cluster_low = static_cast<uint16_t>(new_cluster & 0xffffu);
+
+    const uint32_t dotdot_cluster = (parent.first_cluster == vol.root_cluster)
+        ? 0 : parent.first_cluster;
+    init_entries[1].name[0] = '.';
+    init_entries[1].name[1] = '.';
+    init_entries[1].attr = attr_directory;
+    init_entries[1].first_cluster_high = static_cast<uint16_t>(dotdot_cluster >> 16);
+    init_entries[1].first_cluster_low = static_cast<uint16_t>(dotdot_cluster & 0xffffu);
+
+    if (!drivers::ata::write_sector(cluster_to_lba(new_cluster), sector)) {
+        (void)free_cluster_chain(new_cluster);
+        return false;
+    }
+
+    DirEntry entry{};
+    for (size_t i = 0; i < 11; ++i) {
+        entry.name[i] = leaf[i];
+    }
+    entry.attr = attr_directory;
+    entry.first_cluster_high = static_cast<uint16_t>(new_cluster >> 16);
+    entry.first_cluster_low = static_cast<uint16_t>(new_cluster & 0xffffu);
+    entry.file_size = 0;
+    if (!add_dir_entry(parent.first_cluster, entry)) {
+        (void)free_cluster_chain(new_cluster);
+        return false;
+    }
+    return true;
+}
+
+bool write_file(const char* path, const void* data, size_t size) {
+    if (!mounted || (size > 0 && data == nullptr)) {
+        return false;
+    }
+    char parent_path[128]{};
+    uint8_t leaf[11]{};
+    if (!split_parent_and_leaf(path, parent_path, leaf)) {
+        return false;
+    }
+    EntryInfo parent{};
+    if (!lookup(parent_path, parent) || !parent.is_directory) {
+        return false;
+    }
+
+    EntryLocation loc{};
+    if (!find_in_directory_loc(parent.first_cluster, leaf, loc)) {
+        if (!create_file(path) || !find_in_directory_loc(parent.first_cluster, leaf, loc)) {
+            return false;
+        }
+    }
+    if ((loc.raw.attr & attr_directory) != 0) {
+        return false;
+    }
+
+    const uint32_t old_cluster = (static_cast<uint32_t>(loc.raw.first_cluster_high) << 16)
+        | static_cast<uint32_t>(loc.raw.first_cluster_low);
+    if (!free_cluster_chain(old_cluster)) {
+        return false;
+    }
+
+    uint32_t first_cluster = 0;
+    uint32_t prev_cluster = 0;
+    const size_t cluster_bytes = static_cast<size_t>(vol.sectors_per_cluster) * vol.bytes_per_sector;
+    const auto* src = static_cast<const uint8_t*>(data);
+    size_t written = 0;
+    uint8_t sector[drivers::ata::sector_size]{};
+
+    while (written < size) {
+        uint32_t c = 0;
+        if (!allocate_cluster(c)) {
+            (void)free_cluster_chain(first_cluster);
+            return false;
+        }
+        if (first_cluster == 0) {
+            first_cluster = c;
+        } else if (!write_fat_entry(prev_cluster, c)) {
+            (void)free_cluster_chain(first_cluster);
+            return false;
+        }
+        prev_cluster = c;
+
+        const uint32_t base_lba = cluster_to_lba(c);
+        for (uint8_t sec = 0; sec < vol.sectors_per_cluster; ++sec) {
+            for (size_t i = 0; i < drivers::ata::sector_size; ++i) {
+                sector[i] = (written < size) ? src[written++] : 0;
+            }
+            if (!drivers::ata::write_sector(base_lba + sec, sector)) {
+                (void)free_cluster_chain(first_cluster);
+                return false;
+            }
+        }
+        (void)cluster_bytes;
+    }
+
+    if (!drivers::ata::read_sector(loc.sector_lba, sector)) {
+        return false;
+    }
+    auto* entries = reinterpret_cast<DirEntry*>(sector);
+    entries[loc.slot_index].first_cluster_high = static_cast<uint16_t>(first_cluster >> 16);
+    entries[loc.slot_index].first_cluster_low = static_cast<uint16_t>(first_cluster & 0xffffu);
+    entries[loc.slot_index].file_size = static_cast<uint32_t>(size);
+    return drivers::ata::write_sector(loc.sector_lba, sector);
+}
+
+bool remove(const char* path) {
+    if (!mounted) {
+        return false;
+    }
+    char parent_path[128]{};
+    uint8_t leaf[11]{};
+    if (!split_parent_and_leaf(path, parent_path, leaf)) {
+        return false;
+    }
+    EntryInfo parent{};
+    if (!lookup(parent_path, parent) || !parent.is_directory) {
+        return false;
+    }
+    EntryLocation loc{};
+    if (!find_in_directory_loc(parent.first_cluster, leaf, loc)) {
+        return false;
+    }
+
+    const uint32_t first_cluster = (static_cast<uint32_t>(loc.raw.first_cluster_high) << 16)
+        | static_cast<uint32_t>(loc.raw.first_cluster_low);
+    if ((loc.raw.attr & attr_directory) != 0 && valid_cluster(first_cluster)) {
+        if (!is_directory_empty(first_cluster)) {
+            return false; // 禁止删除非空目录。
+        }
+    }
+    if (!free_cluster_chain(first_cluster)) {
+        return false;
+    }
+
+    uint8_t sector[drivers::ata::sector_size]{};
+    if (!drivers::ata::read_sector(loc.sector_lba, sector)) {
+        return false;
+    }
+    reinterpret_cast<DirEntry*>(sector)[loc.slot_index].name[0] = 0xe5;
+    return drivers::ata::write_sector(loc.sector_lba, sector);
 }
 
 bool read_cluster_chain(uint32_t start_cluster, uint32_t* clusters,

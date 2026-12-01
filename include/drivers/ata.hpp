@@ -18,4 +18,7 @@ const char* model_name();
 // 使用 28 位 LBA 的 ATA PIO 模式读取单个 512 字节扇区到 buffer。
 [[nodiscard]] bool read_sector(uint32_t lba, void* buffer);
 
+// 使用 28 位 LBA 的 ATA PIO 模式写入单个 512 字节扇区并刷新磁盘缓存。
+[[nodiscard]] bool write_sector(uint32_t lba, const void* buffer);
+
 }

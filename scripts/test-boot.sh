@@ -48,7 +48,14 @@ case "$scenario" in
 esac
 
 status=0
-if [ "$scenario" = fs ] || [ "$scenario" = gui ] || [ "$scenario" = boot ]; then
+if [ "$scenario" = gui ]; then
+    # GUI 自检会向 FAT32 写入/创建/删除文件，使用独立副本避免污染并行只读自检镜像。
+    cp "$build_dir/tests/fat32.img" "$build_dir/tests/fat32-gui.img"
+    timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
+        -drive file="$build_dir/tests/fat32-gui.img",format=raw,if=ide,index=0 \
+        -display none -serial file:"$log" -monitor none -no-reboot \
+        || status=$?
+elif [ "$scenario" = fs ] || [ "$scenario" = boot ]; then
     timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
         -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=0,file.locking=off \
         -display none -serial file:"$log" -monitor none -no-reboot \
@@ -176,10 +183,11 @@ if [ "$scenario" != boot ]; then
         gui)
             exception='GUI desktop and standard shell'
             for pattern in \
-                "SimpleOS simpleos 0.6.0 x86_64" \
+                "SimpleOS simpleos 0.7.0 x86_64" \
                 "Mem (KiB):" \
                 "FAT32 Volume 'SIMPLEOS':" \
                 "\[DIR \]  BIN/" \
+                "written by shell" \
                 "/DOCS" \
                 "Nested tree file inside /DOCS/NOTE.TXT." \
                 "FAT cluster chain (" \
@@ -187,6 +195,7 @@ if [ "$scenario" != boot ]; then
                 "ELF hello from FAT32" \
                 "\[process exited with status 77\]" \
                 "Scheduler policy :" \
+                "GUI file manager create, edit, open, and delete passed." \
                 "GUI desktop and standard shell self-test passed."; do
                 if ! grep -q "$pattern" "$log"; then
                     echo "Missing expected GUI/shell output ($pattern):" >&2

@@ -4,7 +4,7 @@ SimpleOS 是一个面向操作系统课程实践的 x86_64 教学内核，使用
 
 ## 当前状态
 
-当前使用 Limine 在 QEMU BIOS 环境启动，支持**命令行串口模式（`make run`）**与 **GUI 图形监控桌面 + 内嵌交互控制台二合一模式（`make run-gui`）**。开机自动完成无 `DEBUG` 冗余日志的系统自检（POST）后进入标准 POSIX/Linux 交互模式。内核已完成操作系统核心六大模块与高端 GUI 拓展：完整 CPU 异常与 PIC/PIT/PS2 键盘中断、Ring 3 与系统调用、物理页帧位图 + 内核堆 + 4/5 级独立用户页表、RR 与 3 级 MLFQ 抢占式调度、`SpinLock`/`Mutex`/`Semaphore` P-V 同步原语与银行存取款仿真、ATA PIO + FAT32 树形文件系统 + ELF64 装载执行，以及 32 位帧缓冲图形桌面与标准交互 Shell。 [内核架构](docs/architecture/overview.md) · [GUI 与标准控制台](docs/architecture/gui-shell.md) · [QEMU 验收命令](docs/guides/getting-started.md)
+当前使用 Limine 在 QEMU BIOS 环境启动，支持**命令行串口模式（`make run`）**与 **白色双栏 GUI 文件管理器 + 标准交互控制台模式（`make run-gui`）**。开机自动完成无 `DEBUG` 冗余日志的系统自检（POST）后进入标准 POSIX/Linux 交互模式，按 `Tab` 可在右侧 Shell 与左侧 FAT32 图形文件管理器（打开/新建文件与目录/文本编辑保存/删除/直接运行 ELF64）之间切换。 [内核架构](docs/architecture/overview.md) · [GUI 与标准控制台](docs/architecture/gui-shell.md) · [QEMU 验收命令](docs/guides/getting-started.md)
 
 ## 快速启动
 

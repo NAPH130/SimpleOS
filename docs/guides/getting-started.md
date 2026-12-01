@@ -11,8 +11,8 @@ sudo apt install build-essential git xorriso qemu-system-x86
 
 ## 启动内核
 
-- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建 `build/simpleos.iso` 与 `build/tests/fat32.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`cat`、`readelf`、`exec`、`free`、`ps` 等标准命令。
-- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示 SimpleOS 监控桌面与内嵌交互终端，支持 PS/2 键盘和终端串口双路输入。
+- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建 `build/simpleos.iso` 与可写磁盘 `build/simpleos-disk.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`touch`、`mkdir`、`rm`、`echo ... > file`、`cat`、`readelf`、`exec`、`free`、`ps`、`poweroff` 等标准命令。
+- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示白色双栏桌面（左侧 FAT32 文件管理器 + 预览/编辑器，右侧标准交互终端），按 `Tab` 可在文件管理器与 Shell 之间切换焦点。
 
 首次生成镜像需要联网获取固定版本的 Limine，之后使用 `build/deps/limine/` 中的缓存。输入 `poweroff` / `shutdown` 可直接触发 ACPI 关机并退出 QEMU，或按 `Ctrl+C` 强制结束。
 

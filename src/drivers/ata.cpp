@@ -18,6 +18,8 @@ constexpr uint16_t reg_command = primary_io + 7;
 
 constexpr uint8_t ctrl_disable_irq = 0x02; // nIEN=1，轮询读取期间不触发 IRQ14。
 constexpr uint8_t cmd_read_sectors = 0x20;
+constexpr uint8_t cmd_write_sectors = 0x30;
+constexpr uint8_t cmd_cache_flush = 0xe7;
 constexpr uint8_t cmd_identify = 0xec;
 
 constexpr uint8_t status_err = 0x01;
@@ -172,6 +174,37 @@ bool read_sector(uint32_t lba, void* buffer) {
         words[index] = x86_64::in16(reg_data);
     }
     return true;
+}
+
+bool write_sector(uint32_t lba, const void* buffer) {
+    if (!ready || buffer == nullptr || lba >= total_sectors || lba >= max_lba28) {
+        return false;
+    }
+    if (!wait_not_busy()) {
+        return false;
+    }
+
+    x86_64::out8(primary_ctrl, ctrl_disable_irq);
+    x86_64::out8(reg_drive_head, static_cast<uint8_t>(0xe0u | ((lba >> 24) & 0x0fu)));
+    x86_64::out8(reg_sector_count, 1);
+    x86_64::out8(reg_lba_low, static_cast<uint8_t>(lba & 0xffu));
+    x86_64::out8(reg_lba_mid, static_cast<uint8_t>((lba >> 8) & 0xffu));
+    x86_64::out8(reg_lba_high, static_cast<uint8_t>((lba >> 16) & 0xffu));
+    x86_64::out8(reg_command, cmd_write_sectors);
+    delay_400ns();
+
+    if (!wait_data_ready()) {
+        return false;
+    }
+
+    const auto* words = static_cast<const uint16_t*>(buffer);
+    for (size_t index = 0; index < sector_size / sizeof(uint16_t); ++index) {
+        x86_64::out16(reg_data, words[index]);
+    }
+
+    x86_64::out8(reg_command, cmd_cache_flush);
+    delay_400ns();
+    return wait_not_busy();
 }
 
 }

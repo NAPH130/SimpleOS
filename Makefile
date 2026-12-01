@@ -147,14 +147,17 @@ $(BUILD)/simpleos.iso $(TRAP_TEST_ISOS) $(FRAME_TEST_ISOS) $(SCHED_TEST_ISOS) $(
 	    -no-emul-boot -boot-load-size 4 -boot-info-table $(@:.iso=-root) -o $@
 	$(LIMINE)/limine bios-install $@
 
-run: build $(FS_FAT32_IMG)
+$(BUILD)/simpleos-disk.img: $(FS_FAT32_IMG)
+	cp $< $@
+
+run: build $(BUILD)/simpleos-disk.img
 	qemu-system-x86_64 -cdrom $(BUILD)/simpleos.iso -boot d -m 128M \
-	    -drive file=$(FS_FAT32_IMG),format=raw,if=ide,index=0,file.locking=off \
+	    -drive file=$(BUILD)/simpleos-disk.img,format=raw,if=ide,index=0 \
 	    -display none -serial stdio -monitor none -no-reboot
 
-run-gui: build $(FS_FAT32_IMG)
+run-gui: build $(BUILD)/simpleos-disk.img
 	qemu-system-x86_64 -cdrom $(BUILD)/simpleos.iso -boot d -m 128M \
-	    -drive file=$(FS_FAT32_IMG),format=raw,if=ide,index=0,file.locking=off \
+	    -drive file=$(BUILD)/simpleos-disk.img,format=raw,if=ide,index=0 \
 	    -serial stdio -monitor none -no-reboot
 
 $(BUILD)/tests/console_test: tests/console/console_test.cpp src/kernel/console.cpp include/kernel/console.hpp include/drivers/serial.hpp

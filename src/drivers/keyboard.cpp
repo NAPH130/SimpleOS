@@ -18,6 +18,7 @@ volatile size_t write_index = 0;
 bool left_shift = false;
 bool right_shift = false;
 bool caps_lock = false;
+bool extended_prefix = false;
 
 // Set 1 美式键盘扫描码映射表（0x00..0x39）。
 constexpr char normal_map[58] = {
@@ -50,6 +51,7 @@ void init() {
     left_shift = false;
     right_shift = false;
     caps_lock = false;
+    extended_prefix = false;
 
     // 清空控制器中可能残留的旧按键字节。
     for (int i = 0; i < 16 && (x86_64::in8(status_port) & 0x01) != 0; ++i) {
@@ -63,6 +65,22 @@ void init() {
 
 void on_irq() {
     const uint8_t scancode = x86_64::in8(data_port);
+    if (scancode == 0xe0) {
+        extended_prefix = true;
+        return;
+    }
+    if (extended_prefix) {
+        extended_prefix = false;
+        switch (scancode) {
+            case 0x48: push_char(key_up); break;
+            case 0x50: push_char(key_down); break;
+            case 0x4b: push_char(key_left); break;
+            case 0x4d: push_char(key_right); break;
+            case 0x53: push_char(key_delete); break;
+            default: break;
+        }
+        return;
+    }
     if (scancode == 0x2a) {
         left_shift = true;
         return;

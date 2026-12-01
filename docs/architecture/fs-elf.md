@@ -16,7 +16,7 @@ flowchart LR
 `drivers::ata` 访问主通道主盘（Primary Master，I/O 端口 `0x1f0–0x1f7`，控制端口 `0x3f6`），与 QEMU `-cdrom` 使用的副通道光驱互不冲突。 [ATA 实现](../../src/drivers/ata.cpp)
 
 - **初始化探测（`ata::init()`）**：关闭盘端中断（`nIEN=1`），发送 `IDENTIFY (0xec)` 命令，过滤非标准 ATA 设备，提取 28 位总扇区数与硬盘型号。
-- **单扇区读取（`ata::read_sector(lba, buffer)`）**：采用 28 位 LBA 模式发送 `READ SECTORS (0x20)`，带上限轮询等待 `BSY=0` 且 `DRQ=1`，经 `inw` 读出 256 个 16 位字（512 字节）。
+- **单扇区读写（`ata::read_sector()` / `ata::write_sector()`）**：采用 28 位 LBA 模式分别发送 `READ SECTORS (0x20)` 和 `WRITE SECTORS (0x30)` + `CACHE FLUSH (0xe7)`，带上限轮询等待 `BSY=0` 且 `DRQ=1`，经 `inw`/`outw` 读写 512 字节。
 
 ## FAT32 树形文件系统
 
@@ -24,9 +24,10 @@ FAT32 呈现“**外树内链**”两层结构：对外是以 `root_cluster`（�
 
 1. **卷头挂载（`fat32::mount()`）**：读取 LBA 0 的 512 字节 BPB（`BootSector`，编译期 `static_assert` 校验尺寸），核对 `0xaa55` 签名、`bytes_per_sector == 512`、2 的幂次 `sectors_per_cluster` 与 `fat_size_32`，计算 `first_fat_lba` 和 `first_data_lba`。
 2. **树形路径查找（`fat32::lookup()`）**：按 `/` 切分路径分量（大小写不敏感 8.3 短文件名匹配），从根簇逐级扫描 32 字节目录项（跳过已删除项 `0xe5`、卷标与长文件名项，沿目录自身簇链继续翻页），支持任意层级子目录（如 `/DOCS/NOTE.TXT`、`/BIN/HELLO.ELF`）。
-3. **结构展示与 VFS 读取**：
-   - `dump_volume_info()`、`dump_directory_tree()`（跳过 `.`/`..` 并限制递归深度防坏盘成环）和 `dump_file_structure()` 分别打印 BPB 头信息、完整目录树与指定文件的 FAT 簇链；
-   - `fs::file_size()` 与 `fs::read_file()` 按任意偏移跳过前置簇并跨簇/跨扇区拼装文件内容。
+3. **结构展示、VFS 读取与读写管理**：
+   - `dump_volume_info()`、`dump_directory_tree()`、`list_entries()` 与 `dump_file_structure()` 分别提供 BPB 头信息、目录树、GUI 文件列表数据与指定文件的 FAT 簇链；
+   - `fs::file_size()` 与 `fs::read_file()` 按任意偏移跳过前置簇并跨簇/跨扇区拼装文件内容；
+   - `create_file()`、`create_directory()`（自动写入 `.` 与 `..`）、`write_file()`（释放旧簇链、分配新簇链并同步更新 FAT1/FAT2 与目录项）及 `remove()`（校验空目录、回收簇链并写 `0xe5` 删除标记）为 GUI 文件管理器和 Shell 的 `touch`/`mkdir`/`rm`/`echo >` 提供持久化磁盘读写能力。
 
 ## ELF64 解析与装载
 
