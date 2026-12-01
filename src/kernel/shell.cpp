@@ -2,6 +2,7 @@
 #include <arch/x86_64/paging.hpp>
 #include <drivers/ata.hpp>
 #include <drivers/keyboard.hpp>
+#include <drivers/mouse.hpp>
 #include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
 #include <fs/fat32.hpp>
@@ -667,6 +668,18 @@ bool execute_line(const char* line) {
     uint64_t last_refresh_tick = drivers::pit::ticks();
 
     for (;;) {
+        if (gui::desktop::is_active()) {
+            drivers::mouse::MouseEvent mouse_ev{};
+            bool handled_mouse = false;
+            while (drivers::mouse::try_read_event(mouse_ev)) {
+                gui::desktop::handle_mouse_event(mouse_ev);
+                handled_mouse = true;
+            }
+            if (handled_mouse) {
+                continue;
+            }
+        }
+
         char ch = 0;
         if (!read_next_char(ch)) {
             const uint64_t now = drivers::pit::ticks();
@@ -678,15 +691,28 @@ bool execute_line(const char* line) {
             continue;
         }
 
-        // 图形模式下按 Tab 在右侧 Shell 与左侧文件管理器间一键切换焦点。
+        // 图形模式下按 Tab 在左侧文件管理器与右侧活动标签页间切换焦点。
         if (ch == '\t' && gui::desktop::is_active()) {
             gui::desktop::toggle_focus();
             continue;
         }
 
+        // 在 Shell 标签页下按左右方向键也可直接切换到已打开的文件标签页。
         if (gui::desktop::is_active()
-            && gui::desktop::current_focus() == gui::desktop::Focus::files) {
-            gui::desktop::handle_file_manager_key(ch);
+            && gui::desktop::current_focus() == gui::desktop::Focus::shell) {
+            if (ch == drivers::keyboard::key_left) {
+                gui::desktop::switch_tab_prev();
+                continue;
+            }
+            if (ch == drivers::keyboard::key_right) {
+                gui::desktop::switch_tab_next();
+                continue;
+            }
+        }
+
+        if (gui::desktop::is_active()
+            && gui::desktop::current_focus() != gui::desktop::Focus::shell) {
+            gui::desktop::handle_gui_key(ch);
             continue;
         }
 

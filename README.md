@@ -4,7 +4,7 @@ SimpleOS 是一个面向操作系统课程实践的 x86_64 教学内核，使用
 
 ## 当前状态
 
-当前使用 Limine 在 QEMU BIOS 环境启动，支持**命令行串口模式（`make run`）**与 **白色双栏 GUI 文件管理器 + 标准交互控制台模式（`make run-gui`）**。开机自动完成无 `DEBUG` 冗余日志的系统自检（POST）后进入标准 POSIX/Linux 交互模式，按 `Tab` 可在右侧 Shell 与左侧 FAT32 图形文件管理器（打开/新建文件与目录/文本编辑保存/删除/直接运行 ELF64）之间切换。 [内核架构](docs/architecture/overview.md) · [GUI 与标准控制台](docs/architecture/gui-shell.md) · [QEMU 验收命令](docs/guides/getting-started.md)
+当前使用 Limine 在 QEMU BIOS 环境启动，支持**命令行串口模式（`make run`）**与 **白色双栏 GUI 文件管理器 + 仿浏览器多标签交互控制台模式（`make run-gui`，支持 PS/2 键盘与鼠标点击/双击）**。开机自动完成无 `DEBUG` 冗余日志的系统自检（POST）后进入标准 POSIX/Linux 交互模式，左侧支持文件浏览/新建/编辑/删除/双击打开为右侧顶部标签页（`* Shell` 标签固定不可关闭）。 [内核架构](docs/architecture/overview.md) · [GUI 与标准控制台](docs/architecture/gui-shell.md) · [QEMU 验收命令](docs/guides/getting-started.md)
 
 ## 快速启动
 
@@ -12,7 +12,7 @@ SimpleOS 是一个面向操作系统课程实践的 x86_64 教学内核，使用
 
 ```bash
 make run       # 命令行串口模式：开机自检后进入 simpleos:/$ 交互模式
-make run-gui   # GUI 图形桌面模式：打开监控桌面与内嵌交互终端（支持 PS/2 键盘）
+make run-gui   # GUI 图形桌面模式：打开白色双栏文件管理器与多标签终端（支持 PS/2 键鼠）
 make -j8 test  # 并行运行全部 16 项 QEMU 自检与宿主机控制台测试
 ```
 

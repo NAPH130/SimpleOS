@@ -6,7 +6,7 @@ SimpleOS 是面向操作系统课程实践的 x86_64 单体内核。当前可以
 
 1. `Makefile` 编译 `SOURCES` 中的 C++ 文件和 `ASM_SOURCES` 中的汇编文件。链接脚本生成 `build/kernel.elf`，指定入口 `kernel_main` 及内核的高半区虚拟地址。 [Makefile](../../Makefile) · [linker.ld](../../linker.ld)
 2. QEMU 的 BIOS 从光盘镜像启动 Limine。Limine 根据配置加载 ELF，准备 64 位执行环境、初始栈和分页，再把控制权交给内核。 [limine.conf](../../src/boot/limine.conf) · [Limine 请求](../../src/boot/limine.cpp)
-3. `kernel_main()` 初始化串口与 Limine 线性帧缓冲（若可用则绘制 GUI 桌面并开启双路控制台镜像），依次执行无 `DEBUG` 冗余输出的开机自检（Limine 协议、GDT/TSS/IDT 与静默 `#BP` 校验、物理页帧与内核堆探针、PIC/PIT/PS2 键盘、ATA 与 FAT32 挂载），完成后进入标准交互式 Shell。 [内核入口](../../src/kernel/main.cpp) · [GUI 与标准控制台](gui-shell.md) · [Trap 功能介绍](trap.md) · [内存管理架构](memory.md)
+3. `kernel_main()` 初始化串口与 Limine 线性帧缓冲（若可用则绘制 GUI 桌面并开启双路控制台镜像），依次执行无 `DEBUG` 冗余输出的开机自检（Limine 协议、GDT/TSS/IDT 与静默 `#BP` 校验、物理页帧与内核堆探针、PIC/PIT/PS2 键鼠、ATA 与 FAT32 挂载），完成后进入标准交互式 Shell。 [内核入口](../../src/kernel/main.cpp) · [GUI 与标准控制台](gui-shell.md) · [Trap 功能介绍](trap.md) · [内存管理架构](memory.md)
 
 内核使用 freestanding C++17，入口与寄存器现场相关的底层操作用汇编实现。串口由内核直接访问 COM1 I/O 端口，QEMU 把这些输出转发到宿主机终端。 [串口驱动](../../src/drivers/serial.cpp) · [内核控制台](console.md)
 
@@ -31,8 +31,8 @@ SimpleOS 是面向操作系统课程实践的 x86_64 单体内核。当前可以
 | `src/boot/` | 引导配置及引导协议交互 | Limine BIOS 启动、内存地图与 HHDM 适配 |
 | `src/arch/x86_64/` | 描述符表、异常/IRQ 入口、页表、上下文切换和 CPU 底层操作 | GDT/TSS（动态 `RSP0`）、IDT（异常 + IRQ 0–15 + `int 0x80`）、Ring 3 入口、`switch_to`、4/5 级动态分页和回收 |
 | `src/kernel/` | 内核初始化、控制台、系统调用分发与标准交互 Shell | 开机自检（POST）、控制台、7 个系统调用分发与标准 POSIX/Linux 命令交互终端 |
-| `src/drivers/` | 串口、中断控制器、定时器、键盘与磁盘等硬件驱动 | COM1 串口（收发与双路镜像）、8259A PIC、8254 PIT、PS/2 键盘（IRQ 1）、ATA PIO 驱动 |
-| `src/gui/` | 帧缓冲图形桌面与内嵌交互终端 | 32 位线性帧缓冲渲染、8×8 点阵字模、顶部状态栏、实时监控面板与 ANSI 彩色终端 |
+| `src/drivers/` | 串口、中断控制器、定时器、键鼠与磁盘等硬件驱动 | COM1 串口（收发与双路镜像）、8259A PIC、8254 PIT、PS/2 键盘（IRQ 1）、PS/2 鼠标（IRQ 12）、ATA PIO 驱动 |
+| `src/gui/` | 帧缓冲图形桌面、文件管理器与多标签交互终端 | 32 位线性帧缓冲渲染、8×8 点阵字模、软件鼠标光标（Save-Under）、白色双栏文件管理器与仿浏览器多标签工作区（固定不可关闭 Shell） |
 | `src/mm/` | 物理内存、内核堆和地址空间 | 物理页帧位图、内核堆与独立用户地址空间（含固定段映射） |
 | `src/task/` | 进程管理与调度 | PCB、独立内核栈、协作与抢占式 RR、3 级 MLFQ（含防饥饿提升）、阻塞/唤醒与退出回收 |
 | `src/sync/` | 自旋锁、互斥锁和信号量 | `SpinLock`（原子+关中断）、阻塞式 `Mutex`（所有权校验）与 `Semaphore`（P/V FIFO 直接移交） |

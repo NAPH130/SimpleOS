@@ -3,6 +3,7 @@
 #include <boot/limine.hpp>
 #include <drivers/ata.hpp>
 #include <drivers/keyboard.hpp>
+#include <drivers/mouse.hpp>
 #include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
 #include <fs/fat32.hpp>
@@ -42,49 +43,180 @@ bool bytes_equal(const char* a, const char* b, size_t n) {
     return true;
 }
 
-void send_fm_keys(const char* keys) {
+void send_gui_keys(const char* keys) {
     while (*keys != '\0') {
-        gui::desktop::handle_file_manager_key(*keys++);
+        gui::desktop::handle_gui_key(*keys++);
     }
+}
+
+void click_at(int32_t x, int32_t y) {
+    drivers::mouse::MouseEvent down{};
+    down.x = x;
+    down.y = y;
+    down.left_down = true;
+    down.left_pressed = true;
+    gui::desktop::handle_mouse_event(down);
+    require_trap_test(gui::desktop::mouse_x() == x && gui::desktop::mouse_y() == y,
+                      "GUI software cursor did not track mouse coordinates.");
+
+    drivers::mouse::MouseEvent up{};
+    up.x = x;
+    up.y = y;
+    up.left_released = true;
+    gui::desktop::handle_mouse_event(up);
+}
+
+void click_control(gui::desktop::Control ctrl, const char* err_msg) {
+    int32_t x = 0;
+    int32_t y = 0;
+    require_trap_test(gui::desktop::control_center(ctrl, x, y), err_msg);
+    click_at(x, y);
+}
+
+void verify_gui_mouse_ops() {
+    require_trap_test(kernel::shell::change_dir("/"), "Cannot reset cwd to root for mouse test.");
+    gui::desktop::set_focus(gui::desktop::Focus::shell);
+
+    // 1. 点击顶部焦点徽章在 Shell 与文件管理器之间切换焦点。
+    click_control(gui::desktop::Control::focus_pill, "Focus pill rect missing.");
+    require_trap_test(gui::desktop::current_focus() == gui::desktop::Focus::files,
+                      "Clicking focus pill did not focus file manager.");
+    click_control(gui::desktop::Control::focus_pill, "Focus pill rect missing.");
+    require_trap_test(gui::desktop::current_focus() == gui::desktop::Focus::shell,
+                      "Clicking focus pill did not return focus to shell.");
+
+    // 2. 点击 [+File] 按钮创建 /M.TXT，再点击 [Open] 按钮在仿浏览器标签栏打开。
+    click_control(gui::desktop::Control::fm_new_file, "File manager +File button missing.");
+    send_gui_keys("M.TXT\n");
+    fs::fat32::EntryInfo info{};
+    require_trap_test(fs::fat32::lookup("/M.TXT", info) && !info.is_directory,
+                      "Clicking +File did not create /M.TXT.");
+
+    click_control(gui::desktop::Control::fm_open, "File manager Open button missing.");
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 1
+                      && gui::desktop::current_focus() == gui::desktop::Focus::file_tab,
+                      "Clicking Open did not open /M.TXT in tab 1.");
+
+    // 3. 点击文件标签页 [Edit] 输入内容并点击 [Save] 按钮持久化到 FAT32。
+    click_control(gui::desktop::Control::tab_edit, "File tab Edit button missing.");
+    send_gui_keys("mouse click save");
+    click_control(gui::desktop::Control::tab_save, "File tab Save button missing.");
+    char buf[64]{};
+    size_t got = 0;
+    constexpr char expected[] = "mouse click save\n";
+    require_trap_test(fs::read_file("/M.TXT", 0, buf, sizeof(buf), got)
+                      && got == sizeof(expected) - 1
+                      && bytes_equal(buf, expected, got),
+                      "Clicking Save did not persist content to FAT32.");
+
+    // 4. 点击标签栏中的固定 * Shell 标签切回 Shell（验证无关闭按钮且不可关闭），再直接点击非活动标签 1 的 x 关闭。
+    int32_t tx = 0;
+    int32_t ty = 0;
+    require_trap_test(gui::desktop::tab_center(0, tx, ty), "Shell tab rect missing.");
+    require_trap_test(!gui::desktop::tab_close_center(0, tx, ty),
+                      "Pinned Shell tab should not expose a close button.");
+    require_trap_test(gui::desktop::tab_center(0, tx, ty), "Shell tab rect missing.");
+    click_at(tx, ty);
+    require_trap_test(gui::desktop::active_tab_index() == 0
+                      && gui::desktop::current_focus() == gui::desktop::Focus::shell,
+                      "Clicking Shell tab did not activate Shell.");
+
+    require_trap_test(gui::desktop::tab_close_center(1, tx, ty), "File tab close 'x' rect missing.");
+    click_at(tx, ty);
+    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0,
+                      "Clicking 'x' on tab 1 did not close file tab.");
+
+    // 5. 在左侧文件列表中定位 /M.TXT，双击打开为标签 1，再点击标签页 [Close] 关闭。
+    fs::fat32::EntryInfo entries[32]{};
+    size_t entry_count = 0;
+    require_trap_test(fs::fat32::list_entries("/", entries, 32, entry_count),
+                      "Cannot list root entries for mouse double-click test.");
+    size_t m_row = entry_count;
+    for (size_t i = 0; i < entry_count; ++i) {
+        if (bytes_equal(entries[i].name, "M.TXT", 6)) {
+            m_row = i;
+            break;
+        }
+    }
+    require_trap_test(m_row < entry_count && gui::desktop::file_row_center(m_row, tx, ty),
+                      "Cannot locate /M.TXT row in file manager.");
+    click_at(tx, ty);
+    click_at(tx, ty);
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 1,
+                      "Double-clicking /M.TXT row did not open file tab.");
+    click_control(gui::desktop::Control::tab_close, "File tab Close button missing.");
+    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0,
+                      "Clicking file tab Close button did not close tab.");
+
+    // 6. 单击选中 /M.TXT，点击 [Del] 再点击 [Yes] 确认删除。
+    require_trap_test(gui::desktop::file_row_center(m_row, tx, ty), "Cannot locate /M.TXT row.");
+    click_at(tx, ty);
+    click_control(gui::desktop::Control::fm_delete, "File manager Del button missing.");
+    click_control(gui::desktop::Control::fm_confirm_yes, "Delete confirm Yes button missing.");
+    require_trap_test(!fs::fat32::lookup("/M.TXT", info),
+                      "Clicking Del + Yes did not remove /M.TXT from FAT32.");
+
+    gui::desktop::set_focus(gui::desktop::Focus::shell);
+    kprintf_log(LogLevel::INFO, "PS/2 mouse cursor and GUI click interactions passed.\n");
 }
 
 void verify_gui_file_manager_ops() {
     require_trap_test(kernel::shell::change_dir("/"), "Cannot reset cwd to root.");
+    // 初始仅存在固定不可关闭的 Shell 标签页（索引 0）。
+    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0
+                      && !gui::desktop::close_active_tab(),
+                      "Pinned Shell tab should not be closable.");
+
     gui::desktop::set_focus(gui::desktop::Focus::files);
     require_trap_test(gui::desktop::current_focus() == gui::desktop::Focus::files,
                       "Cannot focus GUI file manager.");
 
     // 1. 模拟按下 N 输入 GUI.TXT 回车，在 FAT32 根目录创建新文件。
-    send_fm_keys("nGUI.TXT\n");
+    send_gui_keys("nGUI.TXT\n");
     fs::fat32::EntryInfo info{};
     require_trap_test(fs::fat32::lookup("/GUI.TXT", info) && !info.is_directory && info.file_size == 0,
                       "GUI file manager did not create /GUI.TXT on FAT32.");
 
-    // 2. 模拟按下 E 编辑刚选中的 /GUI.TXT 并回车保存，核对真实写回 ATA 磁盘。
-    send_fm_keys("ehello from gui editor\n");
+    // 2. 按 Enter 在仿浏览器顶部标签栏中打开 /GUI.TXT，并切入该文件窗口标签。
+    gui::desktop::handle_gui_key('\n');
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 1
+                      && gui::desktop::current_focus() == gui::desktop::Focus::file_tab,
+                      "Enter did not open /GUI.TXT in a new browser-style tab.");
+
+    // 3. 在打开的文件标签页中按 E 编辑并保存，验证真实写回 ATA FAT32 磁盘。
+    send_gui_keys("ehello from gui editor\n");
     char buf[64]{};
     size_t got = 0;
     constexpr char expected[] = "hello from gui editor\n";
     require_trap_test(fs::read_file("/GUI.TXT", 0, buf, sizeof(buf), got)
                       && got == sizeof(expected) - 1
                       && bytes_equal(buf, expected, got),
-                      "GUI text editor did not persist content to FAT32.");
+                      "GUI file tab editor did not persist content to FAT32.");
 
-    // 3. 模拟按下 M 输入 SUB 回车创建子目录，再按 Enter 进入、Backspace 返回。
-    send_fm_keys("mSUB\n");
+    // 4. 验证标签页切换（切回 Shell 再切回 /GUI.TXT）及按 W 关闭文件标签页。
+    gui::desktop::switch_tab_prev();
+    require_trap_test(gui::desktop::active_tab_index() == 0, "Cannot switch to pinned Shell tab.");
+    gui::desktop::switch_tab_next();
+    require_trap_test(gui::desktop::active_tab_index() == 1, "Cannot switch back to file tab.");
+    gui::desktop::handle_gui_key('w');
+    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0
+                      && !gui::desktop::close_active_tab(),
+                      "Closing file tab did not return to unclosable Shell tab.");
+
+    // 5. 切回文件管理器，创建子目录 /SUB、进入并返回，最后清理临时项。
+    gui::desktop::set_focus(gui::desktop::Focus::files);
+    send_gui_keys("mSUB\n");
     require_trap_test(fs::fat32::lookup("/SUB", info) && info.is_directory,
                       "GUI file manager did not create /SUB directory.");
-    gui::desktop::handle_file_manager_key('\n');
+    gui::desktop::handle_gui_key('\n');
     require_trap_test(bytes_equal(kernel::shell::current_dir(), "/SUB", 5),
                       "GUI Enter did not open selected directory.");
-    gui::desktop::handle_file_manager_key('\b');
+    gui::desktop::handle_gui_key('\b');
     require_trap_test(bytes_equal(kernel::shell::current_dir(), "/", 2),
                       "GUI Backspace did not return to parent directory.");
 
-    // 4. 在 GUI 选回并删除 /SUB 与 /GUI.TXT（演示删除交互）。
-    require_trap_test(fs::fat32::remove("/SUB"), "Cannot remove /SUB.");
-    gui::desktop::refresh_files();
-    require_trap_test(fs::fat32::remove("/GUI.TXT"), "Cannot remove /GUI.TXT.");
+    require_trap_test(fs::fat32::remove("/SUB") && fs::fat32::remove("/GUI.TXT"),
+                      "Cannot remove GUI test entries.");
     gui::desktop::refresh_files();
     require_trap_test(!fs::fat32::lookup("/SUB", info) && !fs::fat32::lookup("/GUI.TXT", info),
                       "Deleted GUI test entries still exist.");
@@ -106,6 +238,10 @@ extern "C" [[noreturn]] void kernel_main() {
     boot::FramebufferInfo fb{};
     require_trap_test(boot::get_framebuffer(fb) && gui::desktop::init(fb) && gui::desktop::is_active(),
                       "Limine linear framebuffer / GUI desktop initialization failed.");
+    require_trap_test(drivers::mouse::init(static_cast<uint32_t>(fb.width),
+                                           static_cast<uint32_t>(fb.height)),
+                      "PS/2 mouse initialization failed.");
+    gui::desktop::enable_mouse_cursor(drivers::mouse::cursor_x(), drivers::mouse::cursor_y());
     serial::set_mirror_sink(gui::desktop::terminal_put_char);
     kernel::shell::init();
 
@@ -140,6 +276,7 @@ extern "C" [[noreturn]] void kernel_main() {
     }
 
     verify_gui_file_manager_ops();
+    verify_gui_mouse_ops();
     x86_64::disable_interrupts();
 
     verify_reclamation(before);

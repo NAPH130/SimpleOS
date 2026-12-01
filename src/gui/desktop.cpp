@@ -16,10 +16,12 @@
 namespace gui::desktop {
 namespace {
 
-// 高对比度白色浅色主题配色。
+// 白色浅色主题配色（高对比度、浏览器标签风）。
 constexpr uint32_t col_bg = 0xffffffu;
 constexpr uint32_t col_panel = 0xf8fafcu;
 constexpr uint32_t col_header = 0xf1f5f9u;
+constexpr uint32_t col_tab_bar = 0xe2e8f0u;
+constexpr uint32_t col_tab_inactive = 0xedf2f7u;
 constexpr uint32_t col_toolbar = 0xeff6ffu;
 constexpr uint32_t col_select_bg = 0xe0f2feu;
 constexpr uint32_t col_border = 0xcbd5e1u;
@@ -33,16 +35,45 @@ constexpr uint32_t col_green = 0x15803du;
 constexpr uint32_t col_yellow = 0xb45309u;
 constexpr uint32_t col_blue = 0x1d4ed8u;
 constexpr uint32_t col_input_bg = 0xfffbebu;
+constexpr uint32_t col_btn_bg = 0xffffffu;
+constexpr uint32_t col_btn_border = 0x94a3b8u;
+constexpr uint32_t col_cursor_outline = 0x0f172au;
+constexpr uint32_t col_cursor_fill = 0xffffffu;
 
 constexpr uint32_t cell_w = 8;
 constexpr uint32_t cell_h = 12;
 constexpr uint32_t top_bar_h = 32;
 constexpr uint32_t margin = 12;
 constexpr uint32_t card_header_h = 26;
+constexpr uint32_t tab_bar_h = 30;
+constexpr uint32_t cursor_w = 12;
+constexpr uint32_t cursor_h = 16;
+constexpr uint64_t double_click_ticks = 45; // 100 Hz 下 450 ms 内双击同一行即打开。
 constexpr size_t max_term_cols = 128;
 constexpr size_t max_term_rows = 64;
 constexpr size_t max_fm_entries = 64;
-constexpr size_t max_input_len = 96;
+constexpr size_t max_input_len = 160;
+constexpr size_t max_tabs = 6; // Tab 0 固定为不可关闭的 Shell，另支持最多 5 个已打开文件标签。
+
+// 12x16 经典黑白描边箭头指针：'#' 黑色描边，'.' 白色填充，' ' 透明。
+constexpr const char* cursor_sprite[cursor_h] = {
+    "#           ",
+    "##          ",
+    "#.#         ",
+    "#..#        ",
+    "#...#       ",
+    "#....#      ",
+    "#.....#     ",
+    "#......#    ",
+    "#.......#   ",
+    "#........#  ",
+    "#.....##### ",
+    "#..#..#     ",
+    "#.# #..#    ",
+    "##  #..#    ",
+    "#    #..#   ",
+    "     ###    ",
+};
 
 struct Cell {
     char ch = ' ';
@@ -56,11 +87,17 @@ struct Rect {
     uint32_t h = 0;
 };
 
+struct OpenTab {
+    bool is_shell = false;
+    bool is_elf = false;
+    char title[20]{};
+    char path[128]{};
+};
+
 enum class FmMode {
     browse,
     new_file,
     new_dir,
-    edit_file,
     confirm_delete,
 };
 
@@ -69,8 +106,8 @@ boot::FramebufferInfo fb{};
 Focus active_focus = Focus::shell;
 
 Rect fm_win{};
-Rect preview_win{};
-Rect term_win{};
+Rect right_win{};
+Rect tab_content{};
 Rect term_body{};
 
 size_t term_cols = 0;
@@ -84,6 +121,7 @@ enum class AnsiState { normal, esc, csi };
 AnsiState ansi_state = AnsiState::normal;
 unsigned ansi_code = 0;
 
+// 左侧文件管理器状态。
 char fm_cwd[128] = "/";
 fs::fat32::EntryInfo fm_entries[max_fm_entries]{};
 size_t fm_count = 0;
@@ -92,13 +130,62 @@ size_t fm_scroll = 0;
 FmMode fm_mode = FmMode::browse;
 char fm_input[max_input_len]{};
 size_t fm_input_len = 0;
-char fm_status[96] = "Ready (Tab: switch Files/Shell)";
+char fm_status[96] = "Enter:Open  N:File  M:Dir  D:Del";
+
+// 右侧仿浏览器标签页状态（tabs[0] 永远为 Shell，不可关闭）。
+OpenTab tabs[max_tabs]{};
+size_t num_tabs = 1;
+size_t current_tab = 0;
+bool tab_editing = false;
+char edit_buf[max_input_len]{};
+size_t edit_len = 0;
+char tab_status[96] = "";
+
+// 软件鼠标光标（背景像素保存/恢复，无闪烁拖影）与可点击控件命中区域。
+bool cursor_enabled = false;
+bool cursor_visible = false;
+int32_t cur_mouse_x = 0;
+int32_t cur_mouse_y = 0;
+int cursor_hide_depth = 0;
+uint32_t cursor_saved[cursor_h][cursor_w]{};
+
+size_t last_click_row = max_fm_entries;
+uint64_t last_click_tick = 0;
+
+Rect focus_pill_rect{};
+Rect fm_btn_open{};
+Rect fm_btn_up{};
+Rect fm_btn_new_file{};
+Rect fm_btn_new_dir{};
+Rect fm_btn_delete{};
+Rect fm_btn_confirm_yes{};
+Rect fm_btn_confirm_no{};
+uint32_t fm_list_y = 0;
+uint32_t fm_list_row_h = 20;
+size_t fm_visible_rows = 0;
+
+Rect tab_rects[max_tabs]{};
+Rect tab_close_rects[max_tabs]{};
+Rect tab_btn_edit{};
+Rect tab_btn_save{};
+Rect tab_btn_cancel{};
+Rect tab_btn_run{};
+Rect tab_btn_close{};
 
 uint32_t pack_rgb(uint32_t rgb) {
     const uint32_t r = (rgb >> 16) & 0xffu;
     const uint32_t g = (rgb >> 8) & 0xffu;
     const uint32_t b = rgb & 0xffu;
     return (r << fb.red_shift) | (g << fb.green_shift) | (b << fb.blue_shift);
+}
+
+uint32_t get_pixel(uint32_t x, uint32_t y) {
+    if (x >= fb.width || y >= fb.height) {
+        return 0;
+    }
+    const auto* row = reinterpret_cast<const uint32_t*>(
+        static_cast<const uint8_t*>(fb.address) + y * fb.pitch);
+    return row[x];
 }
 
 void put_pixel(uint32_t x, uint32_t y, uint32_t packed) {
@@ -108,6 +195,103 @@ void put_pixel(uint32_t x, uint32_t y, uint32_t packed) {
     auto* row = reinterpret_cast<uint32_t*>(
         static_cast<uint8_t*>(fb.address) + y * fb.pitch);
     row[x] = packed;
+}
+
+int32_t clamp_mouse_x(int32_t x) {
+    if (x < 0) return 0;
+    if (fb.width == 0) return 0;
+    const int32_t limit = static_cast<int32_t>(fb.width - 1);
+    return x > limit ? limit : x;
+}
+
+int32_t clamp_mouse_y(int32_t y) {
+    if (y < 0) return 0;
+    if (fb.height == 0) return 0;
+    const int32_t limit = static_cast<int32_t>(fb.height - 1);
+    return y > limit ? limit : y;
+}
+
+void draw_cursor_raw() {
+    if (!active || !cursor_enabled || cursor_visible) {
+        return;
+    }
+    const uint32_t outline = pack_rgb(col_cursor_outline);
+    const uint32_t fill = pack_rgb(col_cursor_fill);
+    for (uint32_t r = 0; r < cursor_h; ++r) {
+        const int32_t py = cur_mouse_y + static_cast<int32_t>(r);
+        if (py < 0 || static_cast<uint32_t>(py) >= fb.height) {
+            continue;
+        }
+        for (uint32_t c = 0; c < cursor_w; ++c) {
+            const char mask = cursor_sprite[r][c];
+            if (mask == ' ') {
+                continue;
+            }
+            const int32_t px = cur_mouse_x + static_cast<int32_t>(c);
+            if (px < 0 || static_cast<uint32_t>(px) >= fb.width) {
+                continue;
+            }
+            const uint32_t ux = static_cast<uint32_t>(px);
+            const uint32_t uy = static_cast<uint32_t>(py);
+            cursor_saved[r][c] = get_pixel(ux, uy);
+            put_pixel(ux, uy, mask == '#' ? outline : fill);
+        }
+    }
+    cursor_visible = true;
+}
+
+void erase_cursor_raw() {
+    if (!active || !cursor_visible) {
+        return;
+    }
+    for (uint32_t r = 0; r < cursor_h; ++r) {
+        const int32_t py = cur_mouse_y + static_cast<int32_t>(r);
+        if (py < 0 || static_cast<uint32_t>(py) >= fb.height) {
+            continue;
+        }
+        for (uint32_t c = 0; c < cursor_w; ++c) {
+            if (cursor_sprite[r][c] == ' ') {
+                continue;
+            }
+            const int32_t px = cur_mouse_x + static_cast<int32_t>(c);
+            if (px < 0 || static_cast<uint32_t>(px) >= fb.width) {
+                continue;
+            }
+            put_pixel(static_cast<uint32_t>(px), static_cast<uint32_t>(py), cursor_saved[r][c]);
+        }
+    }
+    cursor_visible = false;
+}
+
+// 嵌套安全的光标隐藏守卫：绘制任何界面区域前恢复底层像素，绘制完毕再重画指针，避免光标残影。
+struct CursorHideGuard {
+    CursorHideGuard() {
+        if (cursor_hide_depth == 0) {
+            erase_cursor_raw();
+        }
+        ++cursor_hide_depth;
+    }
+    ~CursorHideGuard() {
+        --cursor_hide_depth;
+        if (cursor_hide_depth == 0 && cursor_enabled) {
+            draw_cursor_raw();
+        }
+    }
+};
+
+bool rect_contains(const Rect& r, int32_t x, int32_t y) {
+    return r.w > 0 && r.h > 0
+        && x >= static_cast<int32_t>(r.x) && x < static_cast<int32_t>(r.x + r.w)
+        && y >= static_cast<int32_t>(r.y) && y < static_cast<int32_t>(r.y + r.h);
+}
+
+bool rect_center(const Rect& r, int32_t& x, int32_t& y) {
+    if (r.w == 0 || r.h == 0) {
+        return false;
+    }
+    x = static_cast<int32_t>(r.x + r.w / 2);
+    y = static_cast<int32_t>(r.y + r.h / 2);
+    return true;
 }
 
 void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb) {
@@ -163,6 +347,24 @@ void draw_text_clipped(uint32_t x, uint32_t y, uint32_t max_chars,
     }
 }
 
+void draw_button(const Rect& r, const char* label, uint32_t fg, uint32_t bg, uint32_t border_col) {
+    if (r.w < 4 || r.h < 4) {
+        return;
+    }
+    fill_rect(r.x, r.y, r.w, r.h, bg);
+    draw_border(r, border_col, 1);
+    size_t len = 0;
+    while (label != nullptr && label[len] != '\0') {
+        ++len;
+    }
+    const uint32_t max_chars = (r.w > 4) ? ((r.w - 4) / cell_w) : 0;
+    const uint32_t show = (len > max_chars) ? max_chars : static_cast<uint32_t>(len);
+    const uint32_t text_w = show * cell_w;
+    const uint32_t tx = r.x + (r.w > text_w ? (r.w - text_w) / 2 : 2);
+    const uint32_t ty = r.y + (r.h > cell_h ? (r.h - cell_h) / 2 : 1);
+    draw_text_clipped(tx, ty, show, label, fg, bg);
+}
+
 size_t append_str(char* dst, size_t pos, size_t cap, const char* src) {
     if (src == nullptr) {
         return pos;
@@ -188,11 +390,17 @@ size_t append_uint(char* dst, size_t pos, size_t cap, uint64_t val) {
     return pos;
 }
 
-void set_status_msg(const char* a, const char* b = nullptr) {
-    size_t p = append_str(fm_status, 0, sizeof(fm_status), a);
-    if (b != nullptr) {
-        (void)append_str(fm_status, p, sizeof(fm_status), b);
+char to_upper(char c) {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+bool str_eq_ci(const char* a, const char* b) {
+    while (*a != '\0' || *b != '\0') {
+        if (to_upper(*a++) != to_upper(*b++)) {
+            return false;
+        }
     }
+    return true;
 }
 
 bool name_ends_with_elf(const char* name) {
@@ -203,9 +411,22 @@ bool name_ends_with_elf(const char* name) {
     if (len < 4) {
         return false;
     }
-    auto up = [](char c) { return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c; };
-    return name[len - 4] == '.' && up(name[len - 3]) == 'E'
-        && up(name[len - 2]) == 'L' && up(name[len - 1]) == 'F';
+    return name[len - 4] == '.' && to_upper(name[len - 3]) == 'E'
+        && to_upper(name[len - 2]) == 'L' && to_upper(name[len - 1]) == 'F';
+}
+
+void set_fm_status(const char* a, const char* b = nullptr) {
+    size_t p = append_str(fm_status, 0, sizeof(fm_status), a);
+    if (b != nullptr) {
+        (void)append_str(fm_status, p, sizeof(fm_status), b);
+    }
+}
+
+void set_tab_status(const char* a, const char* b = nullptr) {
+    size_t p = append_str(tab_status, 0, sizeof(tab_status), a);
+    if (b != nullptr) {
+        (void)append_str(tab_status, p, sizeof(tab_status), b);
+    }
 }
 
 void build_child_path(const char* child_name, char (&out)[128]) {
@@ -216,23 +437,10 @@ void build_child_path(const char* child_name, char (&out)[128]) {
     (void)append_str(out, p, sizeof(out), child_name);
 }
 
-void draw_window_frame(const Rect& r, const char* title, bool dots, bool focused, uint32_t accent) {
-    fill_rect(r.x, r.y, r.w, card_header_h, col_header);
-    fill_rect(r.x + 1, r.y + card_header_h, r.w - 2, 1, col_border);
-    draw_border(r, focused ? accent : col_border, focused ? 2 : 1);
-
-    uint32_t tx = r.x + 10;
-    if (dots) {
-        fill_rect(r.x + 10, r.y + 9, 8, 8, col_red);
-        fill_rect(r.x + 22, r.y + 9, 8, 8, col_yellow);
-        fill_rect(r.x + 34, r.y + 9, 8, 8, col_green);
-        tx = r.x + 50;
-    }
-    const uint32_t max_chars = (r.w > (tx - r.x) + 12) ? ((r.w - (tx - r.x) - 12) / cell_w) : 0;
-    draw_text_clipped(tx, r.y + 7, max_chars, title, focused ? accent : col_text, col_header);
-}
-
 void render_cell(size_t row, size_t col, bool cursor) {
+    if (!active || current_tab != 0) {
+        return;
+    }
     const uint32_t px = term_body.x + static_cast<uint32_t>(col) * cell_w;
     const uint32_t py = term_body.y + static_cast<uint32_t>(row) * cell_h;
     const Cell& c = cells[row][col];
@@ -245,8 +453,16 @@ void render_cell(size_t row, size_t col, bool cursor) {
 }
 
 void redraw_terminal_all() {
-    fill_rect(term_win.x + 2, term_win.y + card_header_h + 1,
-              term_win.w - 4, term_win.h - card_header_h - 3, col_term_bg);
+    if (!active || current_tab != 0) {
+        return;
+    }
+    CursorHideGuard guard;
+    tab_btn_edit = {};
+    tab_btn_save = {};
+    tab_btn_cancel = {};
+    tab_btn_run = {};
+    tab_btn_close = {};
+    fill_rect(tab_content.x, tab_content.y, tab_content.w, tab_content.h, col_term_bg);
     for (size_t r = 0; r < term_rows; ++r) {
         for (size_t c = 0; c < term_cols; ++c) {
             render_cell(r, c, r == cur_row && c == cur_col);
@@ -290,155 +506,255 @@ void apply_ansi_sgr(unsigned code) {
     }
 }
 
-void draw_preview_panel() {
+// 绘制右侧仿浏览器顶部标签栏：Tab 0 固定为 Shell（无关闭按钮），其余为已打开文件标签（带可点击 x 关闭按钮）。
+void draw_browser_tab_bar() {
     if (!active) {
         return;
     }
-    char title[80]{};
-    if (fm_mode == FmMode::edit_file && fm_selected < fm_count) {
-        size_t p = append_str(title, 0, sizeof(title), "Edit: ");
-        (void)append_str(title, p, sizeof(title), fm_entries[fm_selected].name);
+    CursorHideGuard guard;
+    const bool right_focused = (active_focus == Focus::shell || active_focus == Focus::file_tab);
+    const uint32_t frame_col = right_focused
+        ? (current_tab == 0 ? col_shell_accent : col_accent) : col_border;
+
+    fill_rect(right_win.x, right_win.y, right_win.w, tab_bar_h, col_tab_bar);
+    fill_rect(right_win.x, right_win.y + tab_bar_h - 1, right_win.w, 1, col_border);
+
+    for (size_t i = 0; i < max_tabs; ++i) {
+        tab_rects[i] = {};
+        tab_close_rects[i] = {};
+    }
+
+    uint32_t tx = right_win.x + 6;
+    const uint32_t avail_w = right_win.w > 12 ? (right_win.w - 12) : 0;
+    const uint32_t tab_w = (num_tabs > 0 && avail_w / num_tabs < 150)
+        ? static_cast<uint32_t>(avail_w / num_tabs) : 150;
+
+    for (size_t i = 0; i < num_tabs; ++i) {
+        const bool is_active = (i == current_tab);
+        const uint32_t ty = is_active ? (right_win.y + 3) : (right_win.y + 6);
+        const uint32_t th = is_active ? (tab_bar_h - 3) : (tab_bar_h - 6);
+        const uint32_t tbg = is_active ? col_bg : col_tab_inactive;
+        tab_rects[i] = {tx, ty, tab_w > 4 ? (tab_w - 4) : tab_w, th};
+
+        fill_rect(tx, ty, tab_w - 4, th, tbg);
+        fill_rect(tx, ty, tab_w - 4, 1, col_border);
+        fill_rect(tx, ty, 1, th, col_border);
+        fill_rect(tx + tab_w - 5, ty, 1, th, col_border);
+
+        if (is_active) {
+            // 活动标签顶部高亮色条，底部与白色内容区无缝连通。
+            fill_rect(tx + 1, ty, tab_w - 6, 3, tabs[i].is_shell ? col_shell_accent : col_accent);
+            fill_rect(tx + 1, right_win.y + tab_bar_h - 1, tab_w - 6, 1, col_bg);
+        }
+
+        char label[20]{};
+        if (tabs[i].is_shell) {
+            (void)append_str(label, 0, sizeof(label), "* Shell");
+        } else {
+            (void)append_str(label, 0, sizeof(label), tabs[i].title);
+        }
+        const uint32_t text_max = (tab_w > 34) ? ((tab_w - 34) / cell_w) : 1;
+        draw_text_clipped(tx + 8, ty + (is_active ? 8 : 6), text_max, label,
+                          is_active ? col_text : col_muted, tbg);
+
+        if (!tabs[i].is_shell && tab_w >= 36) {
+            const uint32_t cx = tx + tab_w - 22;
+            const uint32_t cy = ty + (is_active ? 5 : 4);
+            const uint32_t ch = th > 9 ? (th - 9) : th;
+            tab_close_rects[i] = {cx, cy, 16, ch};
+            draw_glyph(cx + 4, ty + (is_active ? 8 : 6), 'x',
+                       is_active ? col_red : col_muted, tbg);
+        }
+        tx += tab_w;
+    }
+
+    draw_border(right_win, frame_col, right_focused ? 2 : 1);
+}
+
+void draw_file_tab_body() {
+    if (!active || current_tab == 0 || current_tab >= num_tabs) {
+        return;
+    }
+    CursorHideGuard guard;
+    tab_btn_edit = {};
+    tab_btn_save = {};
+    tab_btn_cancel = {};
+    tab_btn_run = {};
+    tab_btn_close = {};
+
+    const OpenTab& tab = tabs[current_tab];
+    fill_rect(tab_content.x, tab_content.y, tab_content.w, tab_content.h, col_bg);
+
+    const uint32_t max_chars = (tab_content.w > 24) ? ((tab_content.w - 24) / cell_w) : 0;
+    const uint32_t px = tab_content.x + 12;
+
+    // 顶部文件地址栏 + 可点击操作按钮（仿浏览器地址/工具栏）。
+    constexpr uint32_t tb_h = 28;
+    fill_rect(tab_content.x, tab_content.y, tab_content.w, tb_h, col_toolbar);
+    fill_rect(tab_content.x, tab_content.y + tb_h, tab_content.w, 1, col_border);
+
+    const uint32_t btn_y = tab_content.y + 4;
+    const uint32_t btn_h = 20;
+    uint32_t right_edge = tab_content.x + tab_content.w - 10;
+
+    if (tab_editing) {
+        tab_btn_cancel = {right_edge - 64, btn_y, 64, btn_h};
+        right_edge -= 70;
+        tab_btn_save = {right_edge - 56, btn_y, 56, btn_h};
+        right_edge -= 64;
+        draw_button(tab_btn_save, "Save", col_bg, col_green, col_green);
+        draw_button(tab_btn_cancel, "Cancel", col_text, col_btn_bg, col_btn_border);
+    } else if (tab.is_elf) {
+        tab_btn_close = {right_edge - 58, btn_y, 58, btn_h};
+        right_edge -= 64;
+        tab_btn_run = {right_edge - 74, btn_y, 74, btn_h};
+        right_edge -= 82;
+        draw_button(tab_btn_run, "Run ELF", col_bg, col_green, col_green);
+        draw_button(tab_btn_close, "Close", col_red, col_btn_bg, col_btn_border);
     } else {
-        (void)append_str(title, 0, sizeof(title), "Preview / FAT32 & ELF Inspector");
+        tab_btn_close = {right_edge - 58, btn_y, 58, btn_h};
+        right_edge -= 64;
+        tab_btn_edit = {right_edge - 56, btn_y, 56, btn_h};
+        right_edge -= 64;
+        draw_button(tab_btn_edit, "Edit", col_bg, col_accent, col_accent);
+        draw_button(tab_btn_close, "Close", col_red, col_btn_bg, col_btn_border);
     }
 
-    fill_rect(preview_win.x + 2, preview_win.y + card_header_h + 1,
-              preview_win.w - 4, preview_win.h - card_header_h - 3, col_panel);
-    draw_window_frame(preview_win, title, false,
-                      active_focus == Focus::files && fm_mode == FmMode::edit_file, col_accent);
+    char addr[128]{};
+    size_t p = append_str(addr, 0, sizeof(addr), "File: ");
+    p = append_str(addr, p, sizeof(addr), tab.path);
+    const uint32_t addr_chars = (right_edge > px + 8) ? ((right_edge - px - 8) / cell_w) : 0;
+    draw_text_clipped(px, tab_content.y + 8, addr_chars, addr, col_accent, col_toolbar);
+    uint32_t py = tab_content.y + tb_h + 10;
 
-    const uint32_t px = preview_win.x + 10;
-    uint32_t py = preview_win.y + card_header_h + 8;
-    const uint32_t max_chars = (preview_win.w > 24) ? ((preview_win.w - 24) / cell_w) : 0;
-    const uint32_t y_limit = preview_win.y + preview_win.h - 16;
-
-    if (!fs::fat32::is_mounted()) {
-        draw_text_clipped(px, py, max_chars, "FAT32 volume not mounted.", col_yellow, col_panel);
-        return;
-    }
-    if (fm_count == 0 || fm_selected >= fm_count) {
-        draw_text_clipped(px, py, max_chars, "(Empty directory - press N for file, M for folder)",
-                          col_muted, col_panel);
-        return;
-    }
-
-    const auto& entry = fm_entries[fm_selected];
-    char full_path[128]{};
-    build_child_path(entry.name, full_path);
-
-    if (fm_mode == FmMode::edit_file) {
-        draw_text_clipped(px, py, max_chars, "Mode: Text Editor  [Enter] Save to FAT32  [Esc] Cancel",
-                          col_accent, col_panel);
-        py += 18;
-        const uint32_t box_h = (y_limit > py + 8) ? (y_limit - py) : 24;
-        Rect box{px, py, preview_win.w - 20, box_h};
-        fill_rect(box.x, box.y, box.w, box.h, col_input_bg);
-        draw_border(box, col_accent);
-        char display[max_input_len + 2]{};
-        size_t p = append_str(display, 0, sizeof(display), fm_input);
-        (void)append_str(display, p, sizeof(display), "_");
-        draw_text_clipped(box.x + 6, box.y + 8, max_chars > 2 ? max_chars - 2 : 0,
-                          display, col_text, col_input_bg);
+    fs::fat32::EntryInfo info{};
+    if (!fs::fat32::lookup(tab.path, info)) {
+        draw_text_clipped(px, py, max_chars, "File no longer exists on FAT32.", col_red, col_bg);
         return;
     }
 
-    // 元数据与 FAT 簇链展示。
-    char line[128]{};
-    size_t p = append_str(line, 0, sizeof(line), "Path : ");
-    p = append_str(line, p, sizeof(line), full_path);
-    p = append_str(line, p, sizeof(line), entry.is_directory ? "  [DIR]" : "  [FILE]");
-    draw_text_clipped(px, py, max_chars, line, col_text, col_panel);
-    py += 15;
-
-    p = append_str(line, 0, sizeof(line), "Size : ");
-    p = append_uint(line, p, sizeof(line), entry.file_size);
-    p = append_str(line, p, sizeof(line), " B   Start Cluster: ");
-    (void)append_uint(line, p, sizeof(line), entry.first_cluster);
-    draw_text_clipped(px, py, max_chars, line, col_muted, col_panel);
-    py += 15;
-
-    if (entry.first_cluster != 0) {
+    // FAT32 元数据与簇链摘要条。
+    char meta[128]{};
+    p = append_str(meta, 0, sizeof(meta), "FAT32: size=");
+    p = append_uint(meta, p, sizeof(meta), info.file_size);
+    p = append_str(meta, p, sizeof(meta), " B, start_cluster=");
+    p = append_uint(meta, p, sizeof(meta), info.first_cluster);
+    if (info.first_cluster != 0) {
         uint32_t chain[32]{};
         size_t chain_len = 0;
-        if (fs::fat32::read_cluster_chain(entry.first_cluster, chain, 32, chain_len)) {
-            p = append_str(line, 0, sizeof(line), "FAT  : ");
+        if (fs::fat32::read_cluster_chain(info.first_cluster, chain, 32, chain_len)) {
+            p = append_str(meta, p, sizeof(meta), ", chain=");
             const size_t show = chain_len < 6 ? chain_len : 6;
             for (size_t i = 0; i < show; ++i) {
-                p = append_uint(line, p, sizeof(line), chain[i]);
-                p = append_str(line, p, sizeof(line), "->");
+                p = append_uint(meta, p, sizeof(meta), chain[i]);
+                p = append_str(meta, p, sizeof(meta), "->");
             }
             if (chain_len > show) {
-                p = append_str(line, p, sizeof(line), "...(");
-                p = append_uint(line, p, sizeof(line), chain_len);
-                (void)append_str(line, p, sizeof(line), " clust)");
+                p = append_str(meta, p, sizeof(meta), "...(");
+                p = append_uint(meta, p, sizeof(meta), chain_len);
+                (void)append_str(meta, p, sizeof(meta), ")");
             } else {
-                (void)append_str(line, p, sizeof(line), "EOC");
+                (void)append_str(meta, p, sizeof(meta), "EOC");
             }
-            draw_text_clipped(px, py, max_chars, line, col_blue, col_panel);
-            py += 16;
         }
     }
+    draw_text_clipped(px, py, max_chars, meta, col_muted, col_bg);
+    py += 18;
+    fill_rect(px, py, tab_content.w - 24, 1, col_border);
+    py += 10;
 
-    fill_rect(px, py, preview_win.w - 20, 1, col_border);
-    py += 8;
+    const uint32_t footer_h = 24;
+    const uint32_t footer_y = tab_content.y + tab_content.h - footer_h;
 
-    if (entry.is_directory) {
-        draw_text_clipped(px, py, max_chars, "Press [Enter] to open directory, [D] to delete if empty.",
-                          col_muted, col_panel);
-        return;
-    }
-
-    if (name_ends_with_elf(entry.name)) {
-        uint8_t hdr_buf[512]{};
+    if (tab_editing) {
+        draw_text_clipped(px, py, max_chars, "Type new file content below, press Enter to save to FAT32:",
+                          col_text, col_bg);
+        py += 18;
+        const uint32_t box_h = (footer_y > py + 16) ? (footer_y - py - 12) : 32;
+        Rect box{px, py, tab_content.w - 24, box_h};
+        fill_rect(box.x, box.y, box.w, box.h, col_input_bg);
+        draw_border(box, col_accent, 2);
+        char display[max_input_len + 2]{};
+        p = append_str(display, 0, sizeof(display), edit_buf);
+        (void)append_str(display, p, sizeof(display), "_");
+        draw_text_clipped(box.x + 8, box.y + 10, max_chars > 3 ? max_chars - 3 : 0,
+                          display, col_text, col_input_bg);
+    } else if (tab.is_elf) {
+        uint8_t hdr[512]{};
         size_t got = 0;
-        loader::ElfInfo info{};
-        if (fs::read_file(full_path, 0, hdr_buf, sizeof(hdr_buf), got)
-            && loader::inspect_elf(hdr_buf, got, info)) {
-            draw_text_clipped(px, py, max_chars, "ELF64 Executable (ET_EXEC, x86_64)",
-                              col_green, col_panel);
-            py += 15;
-            p = append_str(line, 0, sizeof(line), "Entry: 0x400000   PT_LOAD segments: ");
-            (void)append_uint(line, p, sizeof(line), info.load_segment_count);
-            draw_text_clipped(px, py, max_chars, line, col_text, col_panel);
-            py += 18;
+        loader::ElfInfo elf{};
+        if (fs::read_file(tab.path, 0, hdr, sizeof(hdr), got)
+            && loader::inspect_elf(hdr, got, elf)) {
+            draw_text_clipped(px, py, max_chars, "ELF64 Executable Binary (ET_EXEC / x86_64)",
+                              col_green, col_bg);
+            py += 20;
+            char row[96]{};
+            p = append_str(row, 0, sizeof(row), "Entry Point      : 0x400000");
+            draw_text_clipped(px, py, max_chars, row, col_text, col_bg);
+            py += 16;
+            p = append_str(row, 0, sizeof(row), "Program Headers  : ");
+            p = append_uint(row, p, sizeof(row), elf.phnum);
+            p = append_str(row, p, sizeof(row), " (PT_LOAD: ");
+            p = append_uint(row, p, sizeof(row), elf.load_segment_count);
+            (void)append_str(row, p, sizeof(row), ")");
+            draw_text_clipped(px, py, max_chars, row, col_text, col_bg);
+            py += 24;
+            draw_text_clipped(px, py, max_chars,
+                              "Press [Enter] or [R] to load into isolated Ring 3 page tables & run in Shell.",
+                              col_accent, col_bg);
+        } else {
+            draw_text_clipped(px, py, max_chars, "Invalid ELF64 header.", col_red, col_bg);
         }
-        draw_text_clipped(px, py, max_chars, "Press [Enter] to load & execute in Terminal.",
-                          col_accent, col_panel);
-        return;
-    }
-
-    // 文本文件内容预览。
-    char preview_buf[512]{};
-    size_t got = 0;
-    if (!fs::read_file(full_path, 0, preview_buf, sizeof(preview_buf) - 1, got)) {
-        draw_text_clipped(px, py, max_chars, "(Cannot read file preview)", col_red, col_panel);
-        return;
-    }
-    if (got == 0) {
-        draw_text_clipped(px, py, max_chars, "(Empty file - press [E] to write content)",
-                          col_muted, col_panel);
-        return;
-    }
-    preview_buf[got] = '\0';
-
-    size_t idx = 0;
-    while (idx < got && py + cell_h <= y_limit) {
-        char row_text[96]{};
-        size_t col = 0;
-        while (idx < got && preview_buf[idx] != '\n' && col + 1 < sizeof(row_text)
-               && col < max_chars) {
-            const char ch = preview_buf[idx++];
-            if (ch != '\r') {
-                row_text[col++] = (static_cast<uint8_t>(ch) >= 0x20 && static_cast<uint8_t>(ch) <= 0x7e)
-                    ? ch : '.';
+    } else {
+        char text_buf[2048]{};
+        size_t got = 0;
+        if (!fs::read_file(tab.path, 0, text_buf, sizeof(text_buf) - 1, got)) {
+            draw_text_clipped(px, py, max_chars, "Failed to read file.", col_red, col_bg);
+        } else if (got == 0) {
+            draw_text_clipped(px, py, max_chars, "(Empty file - press [E] to write text)",
+                              col_muted, col_bg);
+        } else {
+            text_buf[got] = '\0';
+            size_t idx = 0;
+            while (idx < got && py + cell_h + 4 < footer_y) {
+                char line[128]{};
+                size_t col = 0;
+                while (idx < got && text_buf[idx] != '\n' && col + 1 < sizeof(line)
+                       && col < max_chars) {
+                    const char ch = text_buf[idx++];
+                    if (ch != '\r') {
+                        line[col++] = (static_cast<uint8_t>(ch) >= 0x20
+                                       && static_cast<uint8_t>(ch) <= 0x7e) ? ch : '.';
+                    }
+                }
+                if (idx < got && text_buf[idx] == '\n') {
+                    ++idx;
+                }
+                line[col] = '\0';
+                draw_text_clipped(px, py, max_chars, line, col_text, col_bg);
+                py += 14;
             }
         }
-        if (idx < got && preview_buf[idx] == '\n') {
-            ++idx;
-        }
-        row_text[col] = '\0';
-        draw_text_clipped(px, py, max_chars, row_text, col_text, col_panel);
-        py += 13;
+    }
+
+    // 底部标签状态栏。
+    fill_rect(tab_content.x, footer_y - 1, tab_content.w, 1, col_border);
+    fill_rect(tab_content.x, footer_y, tab_content.w, footer_h, col_header);
+    draw_text_clipped(px, footer_y + 6, max_chars,
+                      tab_status[0] != '\0' ? tab_status : "Tip: Left/Right switches tabs, Shell tab is pinned.",
+                      col_muted, col_header);
+}
+
+void draw_right_workspace() {
+    if (!active) {
+        return;
+    }
+    CursorHideGuard guard;
+    draw_browser_tab_bar();
+    if (current_tab == 0) {
+        redraw_terminal_all();
+    } else {
+        draw_file_tab_body();
     }
 }
 
@@ -446,30 +762,58 @@ void draw_file_manager() {
     if (!active) {
         return;
     }
+    CursorHideGuard guard;
+    const bool focused = (active_focus == Focus::files);
     char title[80]{};
     size_t p = append_str(title, 0, sizeof(title), "Files: ");
     (void)append_str(title, p, sizeof(title), fm_cwd);
 
+    fill_rect(fm_win.x, fm_win.y, fm_win.w, card_header_h, col_header);
+    fill_rect(fm_win.x + 1, fm_win.y + card_header_h, fm_win.w - 2, 1, col_border);
     fill_rect(fm_win.x + 2, fm_win.y + card_header_h + 1,
               fm_win.w - 4, fm_win.h - card_header_h - 3, col_panel);
-    draw_window_frame(fm_win, title, false, active_focus == Focus::files, col_accent);
+    draw_border(fm_win, focused ? col_accent : col_border, focused ? 2 : 1);
 
-    // 快捷键工具条。
-    const uint32_t tb_y = fm_win.y + card_header_h + 2;
-    fill_rect(fm_win.x + 2, tb_y, fm_win.w - 4, 18, col_toolbar);
-    fill_rect(fm_win.x + 2, tb_y + 18, fm_win.w - 4, 1, col_border);
     const uint32_t max_chars = (fm_win.w > 20) ? ((fm_win.w - 20) / cell_w) : 0;
-    draw_text_clipped(fm_win.x + 10, tb_y + 3, max_chars,
-                      "[Enter]Open [Bksp]Up [N]File [M]Dir [E]Edit [D]Del",
-                      col_accent, col_toolbar);
+    draw_text_clipped(fm_win.x + 10, fm_win.y + 7, max_chars, title,
+                      focused ? col_accent : col_text, col_header);
 
-    // 底部操作/状态条（用于展示反馈或 New File / Mkdir / Confirm Delete 输入框）。
-    const uint32_t footer_h = 24;
+    // 可点击操作按钮工具栏：Open / Up / +File / +Dir / Del。
+    const uint32_t tb_y = fm_win.y + card_header_h + 2;
+    constexpr uint32_t tb_h = 28;
+    fill_rect(fm_win.x + 2, tb_y, fm_win.w - 4, tb_h, col_toolbar);
+    fill_rect(fm_win.x + 2, tb_y + tb_h, fm_win.w - 4, 1, col_border);
+
+    const uint32_t pad_x = 6;
+    const uint32_t gap = 4;
+    const uint32_t avail_w = fm_win.w > (pad_x * 2 + gap * 4) ? (fm_win.w - pad_x * 2 - gap * 4) : 50;
+    const uint32_t btn_w = avail_w / 5;
+    const uint32_t btn_y = tb_y + 4;
+    const uint32_t btn_h = 20;
+    uint32_t bx = fm_win.x + pad_x;
+
+    fm_btn_open = {bx, btn_y, btn_w, btn_h}; bx += btn_w + gap;
+    fm_btn_up = {bx, btn_y, btn_w, btn_h}; bx += btn_w + gap;
+    fm_btn_new_file = {bx, btn_y, btn_w, btn_h}; bx += btn_w + gap;
+    fm_btn_new_dir = {bx, btn_y, btn_w, btn_h}; bx += btn_w + gap;
+    fm_btn_delete = {bx, btn_y, btn_w, btn_h};
+
+    draw_button(fm_btn_open, "Open", col_bg, col_accent, col_accent);
+    draw_button(fm_btn_up, "Up", col_text, col_btn_bg, col_btn_border);
+    draw_button(fm_btn_new_file, "+File", col_accent, col_btn_bg, col_btn_border);
+    draw_button(fm_btn_new_dir, "+Dir", col_blue, col_btn_bg, col_btn_border);
+    draw_button(fm_btn_delete, "Del", col_red, col_btn_bg, col_btn_border);
+
+    const uint32_t footer_h = 28;
     const uint32_t footer_y = fm_win.y + fm_win.h - footer_h - 2;
-    const uint32_t list_y = tb_y + 22;
+    const uint32_t list_y = tb_y + tb_h + 4;
     const uint32_t list_h = (footer_y > list_y + 4) ? (footer_y - list_y - 4) : 0;
-    const uint32_t row_h = 18;
+    const uint32_t row_h = 20;
     const size_t visible_rows = list_h / row_h;
+
+    fm_list_y = list_y;
+    fm_list_row_h = row_h;
+    fm_visible_rows = visible_rows;
 
     if (fm_selected < fm_scroll) {
         fm_scroll = fm_selected;
@@ -478,10 +822,10 @@ void draw_file_manager() {
     }
 
     if (!fs::fat32::is_mounted()) {
-        draw_text_clipped(fm_win.x + 12, list_y + 4, max_chars,
+        draw_text_clipped(fm_win.x + 10, list_y + 4, max_chars,
                           "No FAT32 disk mounted.", col_yellow, col_panel);
     } else if (fm_count == 0) {
-        draw_text_clipped(fm_win.x + 12, list_y + 4, max_chars,
+        draw_text_clipped(fm_win.x + 10, list_y + 4, max_chars,
                           "(Empty directory)", col_muted, col_panel);
     } else {
         for (size_t i = 0; i < visible_rows && fm_scroll + i < fm_count; ++i) {
@@ -490,77 +834,135 @@ void draw_file_manager() {
             const bool selected = (idx == fm_selected);
             const uint32_t ry = list_y + static_cast<uint32_t>(i) * row_h;
             const uint32_t bg = selected ? col_select_bg : col_panel;
-            fill_rect(fm_win.x + 6, ry, fm_win.w - 12, row_h - 1, bg);
+            fill_rect(fm_win.x + 6, ry, fm_win.w - 12, row_h - 2, bg);
 
             uint32_t x = fm_win.x + 10;
-            draw_text_clipped(x, ry + 3, 2, selected ? ">" : " ", col_accent, bg);
-            x += 16;
+            draw_text_clipped(x, ry + 4, 2, selected ? ">" : " ", col_accent, bg);
+            x += 14;
 
-            const char* badge = item.is_directory ? "[DIR ]"
-                : (name_ends_with_elf(item.name) ? "[ELF ]" : "[FILE]");
+            const char* badge = item.is_directory ? "[DIR]"
+                : (name_ends_with_elf(item.name) ? "[ELF]" : "[TXT]");
             const uint32_t badge_col = item.is_directory ? col_blue
                 : (name_ends_with_elf(item.name) ? col_green : col_muted);
-            draw_text_clipped(x, ry + 3, 6, badge, badge_col, bg);
-            x += 56;
+            draw_text_clipped(x, ry + 4, 5, badge, badge_col, bg);
+            x += 46;
 
-            char label[20]{};
+            char label[18]{};
             p = append_str(label, 0, sizeof(label), item.name);
             if (item.is_directory) {
                 (void)append_str(label, p, sizeof(label), "/");
             }
-            draw_text_clipped(x, ry + 3, 14, label, col_text, bg);
+            draw_text_clipped(x, ry + 4, 14, label, col_text, bg);
 
-            char meta[32]{};
-            if (item.is_directory) {
-                p = append_str(meta, 0, sizeof(meta), "clust=");
-                (void)append_uint(meta, p, sizeof(meta), item.first_cluster);
-            } else {
-                p = append_uint(meta, 0, sizeof(meta), item.file_size);
-                (void)append_str(meta, p, sizeof(meta), " B");
-            }
-            const uint32_t meta_x = fm_win.x + fm_win.w - 104;
-            if (meta_x > x + 96) {
-                draw_text_clipped(meta_x, ry + 3, 12, meta, col_muted, bg);
+            if (!item.is_directory && fm_win.w > 260) {
+                char sz[20]{};
+                p = append_uint(sz, 0, sizeof(sz), item.file_size);
+                (void)append_str(sz, p, sizeof(sz), "B");
+                draw_text_clipped(fm_win.x + fm_win.w - 68, ry + 4, 8, sz, col_muted, bg);
             }
         }
     }
 
-    // 绘制底部状态/输入条。
+    // 底部操作/输入栏。
+    fm_btn_confirm_yes = {};
+    fm_btn_confirm_no = {};
     fill_rect(fm_win.x + 2, footer_y - 1, fm_win.w - 4, 1, col_border);
-    const bool prompting = (fm_mode == FmMode::new_file || fm_mode == FmMode::new_dir
-                            || fm_mode == FmMode::confirm_delete);
+    const bool prompting = (fm_mode != FmMode::browse);
     const uint32_t fbg = prompting ? col_input_bg : col_header;
     fill_rect(fm_win.x + 2, footer_y, fm_win.w - 4, footer_h, fbg);
 
     char bar[128]{};
     if (fm_mode == FmMode::new_file) {
-        p = append_str(bar, 0, sizeof(bar), "New file (8.3): ");
+        p = append_str(bar, 0, sizeof(bar), "New file: ");
         p = append_str(bar, p, sizeof(bar), fm_input);
         (void)append_str(bar, p, sizeof(bar), "_");
-        draw_text_clipped(fm_win.x + 10, footer_y + 6, max_chars, bar, col_accent, fbg);
+        draw_text_clipped(fm_win.x + 8, footer_y + 8, max_chars, bar, col_accent, fbg);
     } else if (fm_mode == FmMode::new_dir) {
-        p = append_str(bar, 0, sizeof(bar), "New dir (8.3): ");
+        p = append_str(bar, 0, sizeof(bar), "New dir: ");
         p = append_str(bar, p, sizeof(bar), fm_input);
         (void)append_str(bar, p, sizeof(bar), "_");
-        draw_text_clipped(fm_win.x + 10, footer_y + 6, max_chars, bar, col_accent, fbg);
+        draw_text_clipped(fm_win.x + 8, footer_y + 8, max_chars, bar, col_accent, fbg);
     } else if (fm_mode == FmMode::confirm_delete && fm_selected < fm_count) {
-        p = append_str(bar, 0, sizeof(bar), "Delete ");
+        fm_btn_confirm_no = {fm_win.x + fm_win.w - 42, footer_y + 4, 34, 20};
+        fm_btn_confirm_yes = {fm_win.x + fm_win.w - 84, footer_y + 4, 38, 20};
+        draw_button(fm_btn_confirm_yes, "Yes", col_bg, col_red, col_red);
+        draw_button(fm_btn_confirm_no, "No", col_text, col_btn_bg, col_btn_border);
+        p = append_str(bar, 0, sizeof(bar), "Del ");
         p = append_str(bar, p, sizeof(bar), fm_entries[fm_selected].name);
-        (void)append_str(bar, p, sizeof(bar), "? Press [Y]es or [N]o");
-        draw_text_clipped(fm_win.x + 10, footer_y + 6, max_chars, bar, col_red, fbg);
+        (void)append_str(bar, p, sizeof(bar), "?");
+        const uint32_t prompt_chars = (fm_win.w > 100) ? ((fm_win.w - 100) / cell_w) : 0;
+        draw_text_clipped(fm_win.x + 8, footer_y + 8, prompt_chars, bar, col_red, fbg);
     } else {
-        draw_text_clipped(fm_win.x + 10, footer_y + 6, max_chars, fm_status, col_muted, fbg);
+        draw_text_clipped(fm_win.x + 8, footer_y + 8, max_chars, fm_status, col_muted, fbg);
     }
-
-    draw_preview_panel();
 }
 
-void draw_terminal_chrome() {
-    char title[80]{};
-    size_t p = append_str(title, 0, sizeof(title), "Terminal - ");
-    (void)append_str(title, p, sizeof(title), fm_cwd);
-    draw_window_frame(term_win, title, true, active_focus == Focus::shell, col_shell_accent);
-    render_cell(cur_row, cur_col, true);
+void activate_tab(size_t index, bool focus_right) {
+    if (index >= num_tabs) {
+        index = num_tabs - 1;
+    }
+    current_tab = index;
+    tab_editing = false;
+    tab_status[0] = '\0';
+    if (focus_right) {
+        active_focus = (current_tab == 0) ? Focus::shell : Focus::file_tab;
+    }
+    draw_file_manager();
+    draw_right_workspace();
+    refresh_status();
+}
+
+void open_file_in_tab(const char* name, const char* full_path) {
+    // 若该文件已在标签栏打开，直接切到该标签页。
+    for (size_t i = 1; i < num_tabs; ++i) {
+        if (str_eq_ci(tabs[i].path, full_path)) {
+            activate_tab(i, true);
+            return;
+        }
+    }
+    if (num_tabs >= max_tabs) {
+        set_fm_status("Max tabs reached (press W in tab to close).");
+        draw_file_manager();
+        return;
+    }
+
+    OpenTab& slot = tabs[num_tabs];
+    slot = {};
+    slot.is_shell = false;
+    slot.is_elf = name_ends_with_elf(name);
+    (void)append_str(slot.title, 0, sizeof(slot.title), name);
+    (void)append_str(slot.path, 0, sizeof(slot.path), full_path);
+    const size_t new_index = num_tabs++;
+    set_fm_status("Opened tab: ", name);
+    activate_tab(new_index, true);
+}
+
+void prune_deleted_tabs() {
+    if (!fs::fat32::is_mounted()) {
+        return;
+    }
+    size_t write = 1;
+    for (size_t read = 1; read < num_tabs; ++read) {
+        fs::fat32::EntryInfo info{};
+        if (fs::fat32::lookup(tabs[read].path, info) && !info.is_directory) {
+            if (write != read) {
+                tabs[write] = tabs[read];
+            }
+            ++write;
+        } else if (current_tab == read) {
+            current_tab = 0;
+            tab_editing = false;
+            if (active_focus == Focus::file_tab) {
+                active_focus = Focus::shell;
+            }
+        } else if (current_tab > read) {
+            --current_tab;
+        }
+    }
+    num_tabs = write;
+    if (current_tab >= num_tabs) {
+        current_tab = 0;
+    }
 }
 
 void reload_entries_and_select(const char* select_name = nullptr) {
@@ -570,17 +972,7 @@ void reload_entries_and_select(const char* select_name = nullptr) {
     }
     if (select_name != nullptr) {
         for (size_t i = 0; i < fm_count; ++i) {
-            const char* a = fm_entries[i].name;
-            const char* b = select_name;
-            bool match = true;
-            while (*a != '\0' || *b != '\0') {
-                auto up = [](char c) { return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c; };
-                if (up(*a++) != up(*b++)) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
+            if (str_eq_ci(fm_entries[i].name, select_name)) {
                 fm_selected = i;
                 break;
             }
@@ -589,92 +981,209 @@ void reload_entries_and_select(const char* select_name = nullptr) {
     if (fm_selected >= fm_count) {
         fm_selected = fm_count > 0 ? (fm_count - 1) : 0;
     }
+    prune_deleted_tabs();
     draw_file_manager();
+    draw_right_workspace();
 }
 
-}
-
-bool init(const boot::FramebufferInfo& info) {
-    if (info.address == nullptr || info.bpp != 32 || info.width < 640 || info.height < 480) {
+bool close_tab_at(size_t index) {
+    // 索引 0 为固定 Shell 标签，永远不可关闭。
+    if (!active || index == 0 || index >= num_tabs) {
+        set_fm_status("Shell tab is pinned and cannot be closed.");
+        draw_file_manager();
         return false;
     }
-    fb = info;
-    active = true;
-    active_focus = Focus::shell;
-    fm_mode = FmMode::browse;
-    fm_input_len = 0;
-    fm_input[0] = '\0';
-
-    fill_rect(0, 0, static_cast<uint32_t>(fb.width), static_cast<uint32_t>(fb.height), col_bg);
-    fill_rect(0, 0, static_cast<uint32_t>(fb.width), top_bar_h, col_header);
-    fill_rect(0, top_bar_h, static_cast<uint32_t>(fb.width), 2, col_accent);
-
-    const uint32_t content_y = top_bar_h + 2 + margin;
-    const uint32_t content_h = static_cast<uint32_t>(fb.height) - content_y - margin;
-    const uint32_t left_w = (fb.width * 43) / 100;
-
-    const uint32_t fm_h = (content_h * 56) / 100;
-    fm_win = {margin, content_y, left_w, fm_h};
-    preview_win = {margin, content_y + fm_h + margin, left_w, content_h - fm_h - margin};
-
-    const uint32_t term_x = margin + left_w + margin;
-    term_win = {term_x, content_y, static_cast<uint32_t>(fb.width) - term_x - margin, content_h};
-    term_body = {
-        term_win.x + 8,
-        term_win.y + card_header_h + 8,
-        term_win.w - 16,
-        term_win.h - card_header_h - 16,
-    };
-
-    term_cols = term_body.w / cell_w;
-    term_rows = term_body.h / cell_h;
-    if (term_cols > max_term_cols) term_cols = max_term_cols;
-    if (term_rows > max_term_rows) term_rows = max_term_rows;
-
-    terminal_clear();
-    draw_terminal_chrome();
-    reload_entries_and_select();
-    refresh_status();
+    for (size_t i = index; i + 1 < num_tabs; ++i) {
+        tabs[i] = tabs[i + 1];
+    }
+    --num_tabs;
+    if (current_tab == index) {
+        const size_t next = (index >= num_tabs) ? (num_tabs - 1) : index;
+        activate_tab(next, true);
+    } else {
+        if (current_tab > index) {
+            --current_tab;
+        }
+        draw_file_manager();
+        draw_right_workspace();
+        refresh_status();
+    }
     return true;
 }
 
-bool is_active() {
-    return active;
-}
-
-Focus current_focus() {
-    return active_focus;
-}
-
-void set_focus(Focus target) {
-    if (!active) {
+void start_tab_edit() {
+    if (current_tab == 0 || current_tab >= num_tabs || tabs[current_tab].is_elf) {
         return;
     }
-    active_focus = target;
-    if (target == Focus::shell) {
-        fm_mode = FmMode::browse;
+    const OpenTab& tab = tabs[current_tab];
+    edit_len = 0;
+    edit_buf[0] = '\0';
+    char existing[max_input_len]{};
+    size_t got = 0;
+    if (fs::read_file(tab.path, 0, existing, max_input_len - 1, got)) {
+        for (size_t i = 0; i < got && edit_len + 1 < max_input_len; ++i) {
+            if (existing[i] == '\n' || existing[i] == '\r') {
+                break;
+            }
+            if (static_cast<uint8_t>(existing[i]) >= 0x20
+                && static_cast<uint8_t>(existing[i]) <= 0x7e) {
+                edit_buf[edit_len++] = existing[i];
+            }
+        }
+        edit_buf[edit_len] = '\0';
     }
+    active_focus = Focus::file_tab;
+    tab_editing = true;
     draw_file_manager();
-    draw_terminal_chrome();
+    draw_right_workspace();
     refresh_status();
 }
 
-void toggle_focus() {
-    set_focus(active_focus == Focus::shell ? Focus::files : Focus::shell);
+void commit_tab_edit() {
+    if (current_tab == 0 || current_tab >= num_tabs || !tab_editing) {
+        return;
+    }
+    const OpenTab& tab = tabs[current_tab];
+    edit_buf[edit_len] = '\0';
+    char payload[max_input_len + 2]{};
+    size_t p = append_str(payload, 0, sizeof(payload), edit_buf);
+    if (p > 0 && payload[p - 1] != '\n') {
+        payload[p++] = '\n';
+    }
+    tab_editing = false;
+    if (fs::fat32::write_file(tab.path, payload, p)) {
+        set_tab_status("Saved to FAT32: ", tab.path);
+    } else {
+        set_tab_status("Save failed: ", tab.path);
+    }
+    reload_entries_and_select();
+    refresh_status();
 }
 
-void handle_file_manager_key(char key) {
-    if (!active) {
+void cancel_tab_edit() {
+    if (!tab_editing) {
+        return;
+    }
+    tab_editing = false;
+    set_tab_status("Edit canceled.");
+    draw_right_workspace();
+}
+
+void run_active_elf_tab() {
+    if (current_tab == 0 || current_tab >= num_tabs || !tabs[current_tab].is_elf) {
+        return;
+    }
+    char exec_path[128]{};
+    (void)append_str(exec_path, 0, sizeof(exec_path), tabs[current_tab].path);
+    // 切回固定 Shell 标签页以观察 ELF64 实时运行输出。
+    activate_tab(0, true);
+    kprintf("\n[GUI] exec %s\n", exec_path);
+    kernel::shell::run_elf(exec_path);
+    kprintf("simpleos:%s$ ", kernel::shell::current_dir());
+    refresh_status();
+}
+
+void open_selected_entry() {
+    if (fm_selected >= fm_count) {
+        return;
+    }
+    const auto& item = fm_entries[fm_selected];
+    char target[128]{};
+    build_child_path(item.name, target);
+    if (item.is_directory) {
+        if (kernel::shell::change_dir(target)) {
+            set_fm_status("Dir: ", target);
+            draw_file_manager();
+        }
+    } else {
+        open_file_in_tab(item.name, target);
+    }
+}
+
+void confirm_delete_selected() {
+    if (fm_selected >= fm_count) {
+        fm_mode = FmMode::browse;
+        draw_file_manager();
+        return;
+    }
+    char target[128]{};
+    build_child_path(fm_entries[fm_selected].name, target);
+    fm_mode = FmMode::browse;
+    if (fs::fat32::remove(target)) {
+        set_fm_status("Deleted: ", target);
+    } else {
+        set_fm_status("Delete failed (not empty?): ", target);
+    }
+    reload_entries_and_select();
+    refresh_status();
+}
+
+void handle_file_tab_key(char key) {
+    if (current_tab == 0 || current_tab >= num_tabs) {
+        return;
+    }
+    const OpenTab& tab = tabs[current_tab];
+
+    if (tab_editing) {
+        if (key == '\x1b') {
+            cancel_tab_edit();
+            return;
+        }
+        if (key == '\b' || key == 0x7f) {
+            if (edit_len > 0) {
+                edit_buf[--edit_len] = '\0';
+                draw_file_tab_body();
+            }
+            return;
+        }
+        if (key == '\n' || key == '\r') {
+            commit_tab_edit();
+            return;
+        }
+        if (static_cast<uint8_t>(key) >= 0x20 && static_cast<uint8_t>(key) <= 0x7e
+            && edit_len + 1 < max_input_len) {
+            edit_buf[edit_len++] = key;
+            edit_buf[edit_len] = '\0';
+            draw_file_tab_body();
+        }
         return;
     }
 
-    // 1. 新建文件 / 新建目录 / 文本编辑输入态。
-    if (fm_mode == FmMode::new_file || fm_mode == FmMode::new_dir || fm_mode == FmMode::edit_file) {
+    if (key == drivers::keyboard::key_left) {
+        switch_tab_prev();
+        return;
+    }
+    if (key == drivers::keyboard::key_right) {
+        switch_tab_next();
+        return;
+    }
+    if (key >= '1' && key <= '6') {
+        const size_t idx = static_cast<size_t>(key - '1');
+        if (idx < num_tabs) {
+            activate_tab(idx, true);
+        }
+        return;
+    }
+    if (key == 'w' || key == 'W' || key == 'x' || key == 'X' || key == '\x1b') {
+        (void)close_active_tab();
+        return;
+    }
+    if (tab.is_elf && (key == '\n' || key == '\r' || key == 'r' || key == 'R')) {
+        run_active_elf_tab();
+        return;
+    }
+    if (!tab.is_elf && (key == 'e' || key == 'E')) {
+        start_tab_edit();
+    }
+}
+
+void handle_files_pane_key(char key) {
+    if (fm_mode == FmMode::new_file || fm_mode == FmMode::new_dir) {
         if (key == '\x1b') {
             fm_mode = FmMode::browse;
             fm_input_len = 0;
             fm_input[0] = '\0';
-            set_status_msg("Canceled.");
+            set_fm_status("Canceled.");
             draw_file_manager();
             return;
         }
@@ -689,33 +1198,17 @@ void handle_file_manager_key(char key) {
             fm_input[fm_input_len] = '\0';
             const FmMode mode = fm_mode;
             fm_mode = FmMode::browse;
-            if (mode == FmMode::edit_file) {
-                if (fm_selected < fm_count) {
-                    char target[128]{};
-                    build_child_path(fm_entries[fm_selected].name, target);
-                    char payload[max_input_len + 2]{};
-                    size_t p = append_str(payload, 0, sizeof(payload), fm_input);
-                    if (p > 0 && payload[p - 1] != '\n') {
-                        payload[p++] = '\n';
-                    }
-                    if (fs::fat32::write_file(target, payload, p)) {
-                        set_status_msg("Saved: ", target);
-                    } else {
-                        set_status_msg("Save failed: ", target);
-                    }
-                    reload_entries_and_select(fm_entries[fm_selected].name);
-                }
-            } else if (fm_input_len > 0) {
+            if (fm_input_len > 0) {
                 char target[128]{};
                 build_child_path(fm_input, target);
                 const bool ok = (mode == FmMode::new_file)
                     ? fs::fat32::create_file(target)
                     : fs::fat32::create_directory(target);
                 if (ok) {
-                    set_status_msg(mode == FmMode::new_file ? "Created file: " : "Created dir: ", target);
+                    set_fm_status(mode == FmMode::new_file ? "Created: " : "Mkdir: ", fm_input);
                     reload_entries_and_select(fm_input);
                 } else {
-                    set_status_msg("Create failed (use 8.3 name): ", fm_input);
+                    set_fm_status("Create failed (8.3 name): ", fm_input);
                     draw_file_manager();
                 }
             } else {
@@ -726,11 +1219,8 @@ void handle_file_manager_key(char key) {
             refresh_status();
             return;
         }
-        if (static_cast<uint8_t>(key) >= 0x20 && static_cast<uint8_t>(key) <= 0x7e
-            && fm_input_len + 1 < max_input_len) {
-            if ((fm_mode == FmMode::new_file || fm_mode == FmMode::new_dir) && key == ' ') {
-                return;
-            }
+        if (static_cast<uint8_t>(key) > 0x20 && static_cast<uint8_t>(key) <= 0x7e
+            && fm_input_len + 1 < 24) {
             fm_input[fm_input_len++] = key;
             fm_input[fm_input_len] = '\0';
             draw_file_manager();
@@ -738,30 +1228,19 @@ void handle_file_manager_key(char key) {
         return;
     }
 
-    // 2. 删除确认态。
     if (fm_mode == FmMode::confirm_delete) {
         if ((key == 'y' || key == 'Y') && fm_selected < fm_count) {
-            char target[128]{};
-            build_child_path(fm_entries[fm_selected].name, target);
-            fm_mode = FmMode::browse;
-            if (fs::fat32::remove(target)) {
-                set_status_msg("Deleted: ", target);
-            } else {
-                set_status_msg("Delete failed (dir not empty?): ", target);
-            }
-            reload_entries_and_select();
-            refresh_status();
+            confirm_delete_selected();
             return;
         }
         if (key == 'n' || key == 'N' || key == '\x1b') {
             fm_mode = FmMode::browse;
-            set_status_msg("Delete canceled.");
+            set_fm_status("Delete canceled.");
             draw_file_manager();
         }
         return;
     }
 
-    // 3. 浏览态（方向键选择、Enter 打开/执行、Backspace 上级、N/M/E/D 操作）。
     if (key == drivers::keyboard::key_up || key == 'k') {
         if (fm_selected > 0) {
             --fm_selected;
@@ -776,9 +1255,17 @@ void handle_file_manager_key(char key) {
         }
         return;
     }
+    if (key == drivers::keyboard::key_left) {
+        switch_tab_prev();
+        return;
+    }
+    if (key == drivers::keyboard::key_right) {
+        switch_tab_next();
+        return;
+    }
     if (key == '\b' || key == 0x7f) {
         if (kernel::shell::change_dir("..")) {
-            set_status_msg("Opened: ", fm_cwd);
+            set_fm_status("Dir: ", fm_cwd);
             draw_file_manager();
         }
         return;
@@ -802,55 +1289,147 @@ void handle_file_manager_key(char key) {
         draw_file_manager();
         return;
     }
-    if ((key == 'e' || key == 'E') && fm_selected < fm_count) {
-        const auto& item = fm_entries[fm_selected];
-        if (item.is_directory || name_ends_with_elf(item.name)) {
-            set_status_msg("Only text files can be edited.");
-            draw_file_manager();
-            return;
-        }
-        char target[128]{};
-        build_child_path(item.name, target);
-        fm_input_len = 0;
-        fm_input[0] = '\0';
-        char existing[max_input_len]{};
-        size_t got = 0;
-        if (fs::read_file(target, 0, existing, max_input_len - 1, got)) {
-            for (size_t i = 0; i < got && fm_input_len + 1 < max_input_len; ++i) {
-                if (existing[i] == '\n' || existing[i] == '\r') {
-                    break;
-                }
-                if (static_cast<uint8_t>(existing[i]) >= 0x20
-                    && static_cast<uint8_t>(existing[i]) <= 0x7e) {
-                    fm_input[fm_input_len++] = existing[i];
-                }
-            }
-            fm_input[fm_input_len] = '\0';
-        }
-        fm_mode = FmMode::edit_file;
-        draw_file_manager();
+    if ((key == '\n' || key == '\r') && fm_selected < fm_count) {
+        open_selected_entry();
+    }
+}
+
+}
+
+bool init(const boot::FramebufferInfo& info) {
+    if (info.address == nullptr || info.bpp != 32 || info.width < 640 || info.height < 480) {
+        return false;
+    }
+    fb = info;
+    active = true;
+    active_focus = Focus::shell;
+    fm_mode = FmMode::browse;
+    fm_input_len = 0;
+    fm_input[0] = '\0';
+    tab_editing = false;
+    tab_status[0] = '\0';
+    cursor_enabled = false;
+    cursor_visible = false;
+    cursor_hide_depth = 0;
+    cur_mouse_x = static_cast<int32_t>(fb.width / 2);
+    cur_mouse_y = static_cast<int32_t>(fb.height / 2);
+    last_click_row = max_fm_entries;
+    last_click_tick = 0;
+
+    // Tab 0 永远固定为 Shell，不可关闭。
+    num_tabs = 1;
+    current_tab = 0;
+    tabs[0] = {};
+    tabs[0].is_shell = true;
+    (void)append_str(tabs[0].title, 0, sizeof(tabs[0].title), "Shell");
+
+    fill_rect(0, 0, static_cast<uint32_t>(fb.width), static_cast<uint32_t>(fb.height), col_bg);
+    fill_rect(0, 0, static_cast<uint32_t>(fb.width), top_bar_h, col_header);
+    fill_rect(0, top_bar_h, static_cast<uint32_t>(fb.width), 2, col_accent);
+
+    const uint32_t content_y = top_bar_h + 2 + margin;
+    const uint32_t content_h = static_cast<uint32_t>(fb.height) - content_y - margin;
+    const uint32_t left_w = (fb.width >= 1000) ? 344 : 250;
+
+    fm_win = {margin, content_y, left_w, content_h};
+
+    const uint32_t right_x = margin + left_w + margin;
+    right_win = {right_x, content_y, static_cast<uint32_t>(fb.width) - right_x - margin, content_h};
+    tab_content = {
+        right_win.x + 2,
+        right_win.y + tab_bar_h,
+        right_win.w - 4,
+        right_win.h - tab_bar_h - 2,
+    };
+    term_body = {
+        tab_content.x + 8,
+        tab_content.y + 8,
+        tab_content.w - 16,
+        tab_content.h - 16,
+    };
+
+    term_cols = term_body.w / cell_w;
+    term_rows = term_body.h / cell_h;
+    if (term_cols > max_term_cols) term_cols = max_term_cols;
+    if (term_rows > max_term_rows) term_rows = max_term_rows;
+
+    terminal_clear();
+    reload_entries_and_select();
+    refresh_status();
+    return true;
+}
+
+bool is_active() {
+    return active;
+}
+
+Focus current_focus() {
+    return active_focus;
+}
+
+void set_focus(Focus target) {
+    if (!active) {
         return;
     }
-    if ((key == '\n' || key == '\r') && fm_selected < fm_count) {
-        const auto& item = fm_entries[fm_selected];
-        char target[128]{};
-        build_child_path(item.name, target);
-        if (item.is_directory) {
-            if (kernel::shell::change_dir(target)) {
-                set_status_msg("Entered dir: ", target);
-                draw_file_manager();
-            }
-        } else if (name_ends_with_elf(item.name)) {
-            set_status_msg("Executed ELF: ", target);
-            draw_file_manager();
-            kprintf("\n[GUI] exec %s\n", target);
-            kernel::shell::run_elf(target);
-            kprintf("simpleos:%s$ ", kernel::shell::current_dir());
-            refresh_status();
-        } else {
-            set_status_msg("Opened: ", target);
-            draw_file_manager();
-        }
+    if (target == Focus::file_tab && current_tab == 0) {
+        target = Focus::shell;
+    }
+    active_focus = target;
+    if (target != Focus::files) {
+        fm_mode = FmMode::browse;
+    }
+    if (target != Focus::file_tab) {
+        tab_editing = false;
+    }
+    draw_file_manager();
+    draw_right_workspace();
+    refresh_status();
+}
+
+void toggle_focus() {
+    if (active_focus == Focus::files) {
+        set_focus(current_tab == 0 ? Focus::shell : Focus::file_tab);
+    } else {
+        set_focus(Focus::files);
+    }
+}
+
+size_t tab_count() {
+    return num_tabs;
+}
+
+size_t active_tab_index() {
+    return current_tab;
+}
+
+void switch_tab_prev() {
+    if (!active || num_tabs <= 1) {
+        return;
+    }
+    const size_t next = (current_tab == 0) ? (num_tabs - 1) : (current_tab - 1);
+    activate_tab(next, active_focus != Focus::files);
+}
+
+void switch_tab_next() {
+    if (!active || num_tabs <= 1) {
+        return;
+    }
+    const size_t next = (current_tab + 1) % num_tabs;
+    activate_tab(next, active_focus != Focus::files);
+}
+
+bool close_active_tab() {
+    return close_tab_at(current_tab);
+}
+
+void handle_gui_key(char key) {
+    if (!active) {
+        return;
+    }
+    if (active_focus == Focus::files) {
+        handle_files_pane_key(key);
+    } else if (active_focus == Focus::file_tab) {
+        handle_file_tab_key(key);
     }
 }
 
@@ -882,7 +1461,6 @@ void set_terminal_cwd(const char* cwd) {
     if (!active) {
         return;
     }
-    draw_terminal_chrome();
     reload_entries_and_select();
 }
 
@@ -923,6 +1501,7 @@ void terminal_put_char(char character) {
         return;
     }
 
+    CursorHideGuard guard;
     if (character == '\r') {
         render_cell(cur_row, cur_col, false);
         cur_col = 0;
@@ -960,6 +1539,7 @@ void refresh_status() {
     if (!active) {
         return;
     }
+    CursorHideGuard guard;
     const auto mem = mm::memory_stats();
     const uint64_t ticks = drivers::pit::ticks();
     const uint32_t freq = drivers::pit::frequency_hz();
@@ -968,15 +1548,22 @@ void refresh_status() {
     const uint64_t total_kib = mem.total_frames * 4;
 
     fill_rect(0, 0, static_cast<uint32_t>(fb.width), top_bar_h, col_header);
-    draw_text_clipped(14, 10, 24, "SimpleOS Desktop", col_accent, col_header);
+    draw_text_clipped(14, 10, 20, "SimpleOS Desktop", col_accent, col_header);
 
-    // 顶部焦点指示胶囊：清晰提示当前键盘焦点属于文件管理器还是 Shell。
-    const uint32_t pill_x = 166;
-    const bool in_files = (active_focus == Focus::files);
-    const uint32_t pill_bg = in_files ? col_accent : col_shell_accent;
-    fill_rect(pill_x, 6, 116, 20, pill_bg);
-    draw_text_clipped(pill_x + 8, 10, 14, in_files ? "Focus: FILES" : "Focus: SHELL", col_bg, pill_bg);
-    draw_text_clipped(pill_x + 126, 10, 16, "[Tab: Switch]", col_muted, col_header);
+    const uint32_t pill_x = 158;
+    focus_pill_rect = {pill_x, 6, 114, 20};
+    const char* focus_label = "Focus: SHELL";
+    uint32_t pill_bg = col_shell_accent;
+    if (active_focus == Focus::files) {
+        focus_label = "Focus: FILES";
+        pill_bg = col_accent;
+    } else if (active_focus == Focus::file_tab) {
+        focus_label = "Focus: TAB";
+        pill_bg = col_blue;
+    }
+    fill_rect(focus_pill_rect.x, focus_pill_rect.y, focus_pill_rect.w, focus_pill_rect.h, pill_bg);
+    draw_text_clipped(pill_x + 8, 10, 14, focus_label, col_bg, pill_bg);
+    draw_text_clipped(pill_x + 124, 10, 28, "[Click/Tab:Pane </Tabs]", col_muted, col_header);
 
     char bar[96]{};
     size_t p = append_str(bar, 0, sizeof(bar), "FAT32:");
@@ -992,6 +1579,242 @@ void refresh_status() {
     if (fb.width > bar_w + 16) {
         draw_text_clipped(static_cast<uint32_t>(fb.width) - bar_w - 14, 10, 64, bar, col_text, col_header);
     }
+}
+
+void enable_mouse_cursor(int32_t x, int32_t y) {
+    if (!active) {
+        return;
+    }
+    erase_cursor_raw();
+    cur_mouse_x = clamp_mouse_x(x);
+    cur_mouse_y = clamp_mouse_y(y);
+    cursor_enabled = true;
+    if (cursor_hide_depth == 0) {
+        draw_cursor_raw();
+    }
+}
+
+int32_t mouse_x() {
+    return cur_mouse_x;
+}
+
+int32_t mouse_y() {
+    return cur_mouse_y;
+}
+
+void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
+    if (!active) {
+        return;
+    }
+    const int32_t nx = clamp_mouse_x(event.x);
+    const int32_t ny = clamp_mouse_y(event.y);
+    if (!cursor_enabled) {
+        enable_mouse_cursor(nx, ny);
+    } else if (nx != cur_mouse_x || ny != cur_mouse_y) {
+        erase_cursor_raw();
+        cur_mouse_x = nx;
+        cur_mouse_y = ny;
+        if (cursor_hide_depth == 0) {
+            draw_cursor_raw();
+        }
+    }
+
+    if (!event.left_pressed) {
+        return;
+    }
+
+    // 1. 顶部状态栏焦点徽章：点击在左侧文件管理器与右侧活动标签页间切换焦点。
+    if (rect_contains(focus_pill_rect, nx, ny)) {
+        toggle_focus();
+        return;
+    }
+
+    // 2. 右侧仿浏览器顶部标签栏：优先命中文件标签的关闭按钮 'x'，其次切换标签页。
+    for (size_t i = 0; i < num_tabs; ++i) {
+        if (i >= 1 && rect_contains(tab_close_rects[i], nx, ny)) {
+            (void)close_tab_at(i);
+            return;
+        }
+        if (rect_contains(tab_rects[i], nx, ny)) {
+            activate_tab(i, true);
+            return;
+        }
+    }
+
+    // 3. 左侧文件管理器删除确认按钮 [Yes] / [No]。
+    if (fm_mode == FmMode::confirm_delete) {
+        if (rect_contains(fm_btn_confirm_yes, nx, ny)) {
+            active_focus = Focus::files;
+            confirm_delete_selected();
+            return;
+        }
+        if (rect_contains(fm_btn_confirm_no, nx, ny)) {
+            active_focus = Focus::files;
+            fm_mode = FmMode::browse;
+            set_fm_status("Delete canceled.");
+            draw_file_manager();
+            refresh_status();
+            return;
+        }
+    }
+
+    // 4. 左侧文件管理器工具栏按钮：Open / Up / +File / +Dir / Del。
+    if (rect_contains(fm_btn_open, nx, ny)) {
+        active_focus = Focus::files;
+        fm_mode = FmMode::browse;
+        open_selected_entry();
+        return;
+    }
+    if (rect_contains(fm_btn_up, nx, ny)) {
+        active_focus = Focus::files;
+        fm_mode = FmMode::browse;
+        if (kernel::shell::change_dir("..")) {
+            set_fm_status("Dir: ", fm_cwd);
+        }
+        draw_file_manager();
+        refresh_status();
+        return;
+    }
+    if (rect_contains(fm_btn_new_file, nx, ny)) {
+        active_focus = Focus::files;
+        tab_editing = false;
+        fm_mode = FmMode::new_file;
+        fm_input_len = 0;
+        fm_input[0] = '\0';
+        draw_file_manager();
+        draw_right_workspace();
+        refresh_status();
+        return;
+    }
+    if (rect_contains(fm_btn_new_dir, nx, ny)) {
+        active_focus = Focus::files;
+        tab_editing = false;
+        fm_mode = FmMode::new_dir;
+        fm_input_len = 0;
+        fm_input[0] = '\0';
+        draw_file_manager();
+        draw_right_workspace();
+        refresh_status();
+        return;
+    }
+    if (rect_contains(fm_btn_delete, nx, ny)) {
+        active_focus = Focus::files;
+        tab_editing = false;
+        if (fm_selected < fm_count) {
+            fm_mode = FmMode::confirm_delete;
+        }
+        draw_file_manager();
+        draw_right_workspace();
+        refresh_status();
+        return;
+    }
+
+    // 5. 左侧文件管理器列表行：单击选中，双击（450 ms 内）进入目录或在标签页打开文件。
+    if (rect_contains(fm_win, nx, ny)) {
+        if (fm_visible_rows > 0 && fm_list_row_h > 0
+            && ny >= static_cast<int32_t>(fm_list_y)
+            && nx >= static_cast<int32_t>(fm_win.x + 6)
+            && nx < static_cast<int32_t>(fm_win.x + fm_win.w - 6)) {
+            const size_t row = static_cast<size_t>((ny - static_cast<int32_t>(fm_list_y))
+                                                   / static_cast<int32_t>(fm_list_row_h));
+            if (row < fm_visible_rows && fm_scroll + row < fm_count) {
+                const size_t idx = fm_scroll + row;
+                const uint64_t now = drivers::pit::ticks();
+                const bool is_double_click = (last_click_row == idx)
+                    && (now >= last_click_tick)
+                    && (now - last_click_tick <= double_click_ticks);
+                fm_selected = idx;
+                fm_mode = FmMode::browse;
+                active_focus = Focus::files;
+                if (is_double_click) {
+                    last_click_row = max_fm_entries;
+                    open_selected_entry();
+                } else {
+                    last_click_row = idx;
+                    last_click_tick = now;
+                    draw_file_manager();
+                    draw_right_workspace();
+                    refresh_status();
+                }
+                return;
+            }
+        }
+        set_focus(Focus::files);
+        return;
+    }
+
+    // 6. 右侧已打开文件标签页的工具栏按钮（Edit / Save / Cancel / Run ELF / Close）。
+    if (current_tab >= 1 && current_tab < num_tabs) {
+        if (rect_contains(tab_btn_save, nx, ny)) {
+            commit_tab_edit();
+            return;
+        }
+        if (rect_contains(tab_btn_cancel, nx, ny)) {
+            cancel_tab_edit();
+            return;
+        }
+        if (rect_contains(tab_btn_edit, nx, ny)) {
+            start_tab_edit();
+            return;
+        }
+        if (rect_contains(tab_btn_run, nx, ny)) {
+            run_active_elf_tab();
+            return;
+        }
+        if (rect_contains(tab_btn_close, nx, ny)) {
+            (void)close_active_tab();
+            return;
+        }
+    }
+
+    // 7. 右侧内容区：点击 Shell 窗口或已打开文件窗口，自动聚焦右侧面板。
+    if (rect_contains(tab_content, nx, ny)) {
+        set_focus(current_tab == 0 ? Focus::shell : Focus::file_tab);
+    }
+}
+
+bool control_center(Control ctrl, int32_t& x, int32_t& y) {
+    switch (ctrl) {
+        case Control::focus_pill:     return rect_center(focus_pill_rect, x, y);
+        case Control::fm_open:        return rect_center(fm_btn_open, x, y);
+        case Control::fm_up:          return rect_center(fm_btn_up, x, y);
+        case Control::fm_new_file:    return rect_center(fm_btn_new_file, x, y);
+        case Control::fm_new_dir:     return rect_center(fm_btn_new_dir, x, y);
+        case Control::fm_delete:      return rect_center(fm_btn_delete, x, y);
+        case Control::fm_confirm_yes: return rect_center(fm_btn_confirm_yes, x, y);
+        case Control::fm_confirm_no:  return rect_center(fm_btn_confirm_no, x, y);
+        case Control::tab_edit:       return rect_center(tab_btn_edit, x, y);
+        case Control::tab_save:       return rect_center(tab_btn_save, x, y);
+        case Control::tab_cancel:     return rect_center(tab_btn_cancel, x, y);
+        case Control::tab_run:        return rect_center(tab_btn_run, x, y);
+        case Control::tab_close:      return rect_center(tab_btn_close, x, y);
+    }
+    return false;
+}
+
+bool tab_center(size_t index, int32_t& x, int32_t& y) {
+    if (index >= num_tabs) {
+        return false;
+    }
+    return rect_center(tab_rects[index], x, y);
+}
+
+bool tab_close_center(size_t index, int32_t& x, int32_t& y) {
+    if (index == 0 || index >= num_tabs) {
+        return false;
+    }
+    return rect_center(tab_close_rects[index], x, y);
+}
+
+bool file_row_center(size_t row_index, int32_t& x, int32_t& y) {
+    if (row_index >= fm_count || row_index < fm_scroll || row_index >= fm_scroll + fm_visible_rows) {
+        return false;
+    }
+    const size_t vis = row_index - fm_scroll;
+    const uint32_t ry = fm_list_y + static_cast<uint32_t>(vis) * fm_list_row_h;
+    x = static_cast<int32_t>(fm_win.x + fm_win.w / 2);
+    y = static_cast<int32_t>(ry + fm_list_row_h / 2);
+    return true;
 }
 
 }

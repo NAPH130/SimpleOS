@@ -196,6 +196,7 @@ if [ "$scenario" != boot ]; then
                 "\[process exited with status 77\]" \
                 "Scheduler policy :" \
                 "GUI file manager create, edit, open, and delete passed." \
+                "PS/2 mouse cursor and GUI click interactions passed." \
                 "GUI desktop and standard shell self-test passed."; do
                 if ! grep -q "$pattern" "$log"; then
                     echo "Missing expected GUI/shell output ($pattern):" >&2
@@ -234,7 +235,7 @@ for pattern in \
     "\[OK\] Limine protocol accepted" \
     "\[OK\] GDT/TSS/IDT and trap self-test passed." \
     "\[OK\] Physical memory (" \
-    "\[OK\] PIC, PIT (100 Hz), PS/2 keyboard and MLFQ scheduler ready." \
+    "\[OK\] PIC, PIT (100 Hz), PS/2 keyboard/mouse and MLFQ scheduler ready." \
     "\[OK\] ATA disk and FAT32 volume 'SIMPLEOS' mounted." \
     "Boot self-test complete. Type 'help' for standard commands." \
     "simpleos:/\$ "; do

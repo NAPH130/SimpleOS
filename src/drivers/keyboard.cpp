@@ -64,6 +64,10 @@ void init() {
 }
 
 void on_irq() {
+    const uint8_t status = x86_64::in8(status_port);
+    if ((status & 0x01u) == 0 || (status & 0x20u) != 0) {
+        return; // 输出缓冲为空或属于辅助设备（鼠标）字节，不抢读。
+    }
     const uint8_t scancode = x86_64::in8(data_port);
     if (scancode == 0xe0) {
         extended_prefix = true;

@@ -17,7 +17,7 @@ USER_CXXFLAGS := $(filter-out -fno-pie -mcmodel=kernel,$(CXXFLAGS)) -fpie
 ELF_USER_CXXFLAGS := $(filter-out -mcmodel=kernel,$(CXXFLAGS)) -mcmodel=small
 SOURCES := src/boot/limine.cpp src/kernel/main.cpp src/kernel/console.cpp src/kernel/shell.cpp \
     src/drivers/serial.cpp src/drivers/pic.cpp src/drivers/pit.cpp src/drivers/keyboard.cpp \
-    src/drivers/ata.cpp src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
+    src/drivers/mouse.cpp src/drivers/ata.cpp src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
     src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp src/mm/physical_frames.cpp \
     src/mm/address_space.cpp src/mm/kernel_heap.cpp src/sync/primitives.cpp \
     src/fs/fat32.cpp src/loader/elf.cpp src/gui/desktop.cpp \

@@ -3,6 +3,7 @@
 #include <arch/x86_64/trap.hpp>
 #include <arch/x86_64/vectors.h>
 #include <drivers/keyboard.hpp>
+#include <drivers/mouse.hpp>
 #include <drivers/pic.hpp>
 #include <drivers/pit.hpp>
 #include <kernel/console.hpp>
@@ -81,6 +82,8 @@ void handle_irq(uint8_t irq) {
         drivers::pit::on_irq();
     } else if (irq == 1) {
         drivers::keyboard::on_irq();
+    } else if (irq == 12) {
+        drivers::mouse::on_irq();
     }
 }
 

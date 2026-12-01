@@ -3,6 +3,7 @@
 #include <boot/limine.hpp>
 #include <drivers/ata.hpp>
 #include <drivers/keyboard.hpp>
+#include <drivers/mouse.hpp>
 #include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
 #include <fs/fat32.hpp>
@@ -90,7 +91,17 @@ extern "C" [[noreturn]] void kernel_main() {
         x86_64::halt();
     }
     drivers::keyboard::init();
-    kprintf_log(LogLevel::INFO, "[OK] PIC, PIT (100 Hz), PS/2 keyboard and MLFQ scheduler ready.\n");
+    bool has_mouse = false;
+    if (has_gui) {
+        has_mouse = drivers::mouse::init(static_cast<uint32_t>(fb.width),
+                                         static_cast<uint32_t>(fb.height));
+        if (has_mouse) {
+            gui::desktop::enable_mouse_cursor(drivers::mouse::cursor_x(),
+                                              drivers::mouse::cursor_y());
+        }
+    }
+    kprintf_log(LogLevel::INFO, "[OK] PIC, PIT (100 Hz), PS/2 keyboard%s and MLFQ scheduler ready.\n",
+                has_mouse ? "/mouse" : "");
 
     if (drivers::ata::init() && fs::fat32::mount()) {
         const auto& vol = fs::fat32::volume_info();
