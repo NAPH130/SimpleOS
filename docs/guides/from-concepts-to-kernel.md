@@ -11,7 +11,7 @@
 SimpleOS 从虚拟机启动，入口是 `kernel_main()`。它使用 **freestanding C++17**，也就是在由自己管理运行环境的情况下使用 C++。入门阶段可以照常用函数、结构体和命名空间。输出文本时，内核通过自己的 `kprintf_log()` 和串口驱动访问设备。 [构建规则](../../Makefile) · [内核控制台](../architecture/console.md)
 
 1. **编译和链接。** GCC 把 `.cpp` 和 `.S` 编译成目标文件。链接器依据 `linker.ld` 生成 `build/kernel.elf`，其中的 ELF 程序头描述了要加载的内容，ELF 文件头记录入口地址。本项目把 `kernel_main` 作为入口，将内核链接到高地址区域。 [Makefile](../../Makefile) · [链接脚本](../../linker.ld)
-2. **引导。** 构建规则把内核和 Limine 打包到 `build/simpleos.iso`。QEMU 启动虚拟机，虚拟机的 BIOS 从镜像启动 Limine。Limine 加载内核，准备 64 位执行环境、初始栈和页表，然后把执行交给 ELF 入口。 [Limine 配置](../../src/boot/limine.conf) · [Limine 引导协议](https://github.com/limine-bootloader/limine-protocol/blob/trunk/PROTOCOL.md)
+2. **引导。** 构建规则把自研 512 字节 MBR Stage 1、Stage 2 与内核 ELF64 打包到 `build/simpleos.img`。QEMU 启动虚拟机后，BIOS 加载 LBA 0 到 `0x7c00`，由 Stage 1/2 依次完成实模式硬件探测（A20/E820/VBE）、保护模式 ELF64 装载与 4 级高半区分页、切入 64 位长模式并跳入内核 `_start`。 [自研 Bootloader 架构](../architecture/bootloader.md) · [Stage 1 MBR](../../boot/stage1.S)
 3. **内核接管。** `kernel_main()` 设置 COM1 串口，打印字符画，检查引导协议版本，然后初始化异常入口。QEMU 将串口输出转发到启动它的终端。这让我们在图形界面和用户程序开发之前就能看到内核做了什么。 [内核入口](../../src/kernel/main.cpp) · [串口驱动](../../src/drivers/serial.cpp)
 
 在项目根目录执行 `make run`，可以看到 SimpleOS 字符画和以下日志片段。内核随后执行 `hlt`，可以按 `Ctrl+C` 退出 QEMU。首次配置环境时参照 [构建、运行与验证](getting-started.md)。
@@ -28,11 +28,11 @@ SimpleOS 从虚拟机启动，入口是 `kernel_main()`。它使用 **freestandi
 
 **执行位置。** CPU 根据 `RIP` 取机器指令。编译后的每个 C++ 函数都对应一段机器指令。调用函数时，x86_64 的 `call` 会把返回地址压栈，再把执行位置转到被调用函数。执行 `ret` 时，CPU 从栈上取出返回地址并继续执行。这就是「函数执行完回到哪里」在硬件上的体现。
 
-**栈的位置。** `RSP` 保存当前栈顶地址。栈是内存的一部分，可以保存返回地址、临时变量和寄存器。x86_64 的栈向低地址增长。比如 `RSP` 为 `0x8000` 时，`pushq` 一个 8 字节的值会先把 `RSP` 减到 `0x7ff8`，再把值写在那里。当前启动代码使用 Limine 准备的栈。后面看到 `gdt.cpp` 把栈指针设在数组末尾，也是为了让第一次压栈写到数组内部。 [栈配置](../../src/arch/x86_64/gdt.cpp)
+**栈的位置。** `RSP` 保存当前栈顶地址。栈是内存的一部分，可以保存返回地址、临时变量和寄存器。x86_64 的栈向低地址增长。比如 `RSP` 为 `0x8000` 时，`pushq` 一个 8 字节的值会先把 `RSP` 减到 `0x7ff8`，再把值写在那里。当前启动代码使用自研 Stage 2 准备的高半区初始栈。后面看到 `gdt.cpp` 把栈指针设在数组末尾，也是为了让第一次压栈写到数组内部。 [栈配置](../../src/arch/x86_64/gdt.cpp)
 
 **当前权限。** CPU 在内核态（Ring 0）可以执行管理机器的操作，例如加载 IDT。在用户态（Ring 3）执行时，CPU 限制特权指令和内存访问。两种状态都由同一套 CPU 指令执行机制支撑，硬件根据当前特权级和访问对象的权限决定这次操作是否允许。内核可通过预先配置的入口接住异常或服务请求。 [Intel 系统编程手册，保护机制与中断处理](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf)
 
-代码里的指针通常表示**虚拟地址**。CPU 根据当前页表把它转换成物理地址，并检查是否允许这次访问。例如将虚拟页 `0x400000` 映射到一个物理页框后，程序可通过 `0x400008` 访问那个页框内偏移为 8 的字节。Limine 设置启动所需的映射，SimpleOS 为每个进程建立独立的用户映射。两个进程访问同一个虚拟地址时，CPU 可以根据各自的页表找到不同的物理页帧。 [Intel 系统编程手册，分页](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf) · [动态用户页映射](../architecture/user-paging.md)
+代码里的指针通常表示**虚拟地址**。CPU 根据当前页表把它转换成物理地址，并检查是否允许这次访问。例如将虚拟页 `0x400000` 映射到一个物理页框后，程序可通过 `0x400008` 访问那个页框内偏移为 8 的字节。自研 Stage 2 设置启动所需的高半区内核与 HHDM 映射，SimpleOS 为每个进程建立独立的用户映射。两个进程访问同一个虚拟地址时，CPU 可以根据各自的页表找到不同的物理页帧。 [Intel 系统编程手册，分页](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf) · [动态用户页映射](../architecture/user-paging.md)
 
 ## 3. GDT、IDT、TSS 和 TrapFrame 分别存什么
 
@@ -85,7 +85,7 @@ Ring 3 程序触发异常后，普通中断门可以把执行切到 Ring 0。CPU
 
 | 课本概念 | 实现时具体做什么 | 第一次能看到的结果 |
 | --- | --- | --- |
-| 物理内存管理 | 读取 Limine 的可用内存区间，用位图记录每个 4 KiB 页帧是否已占用。 | `make test-frames` 验证申请两个不同的页帧，释放其中一个后重新分配。 [位图分配实现](../../src/mm/physical_frames.cpp) |
+| 物理内存管理 | 读取自研 Bootloader 通过 BIOS E820 探测的可用内存区间，用位图记录每个 4 KiB 页帧是否已占用。 | `make test-frames` 验证申请两个不同的页帧，释放其中一个后重新分配。 [位图分配实现](../../src/mm/physical_frames.cpp) |
 | 虚拟地址空间 | 创建和修改页表，将选定的虚拟地址映射到物理页框，设置用户权限。 | 用户程序可以执行代码、读写自己的栈，访问受保护的页会触发异常。 [内存管理接口](../../include/mm/memory.hpp) |
 | 定时器和调度 | 先建立任务状态和上下文切换，再让定时器周期性发出硬件中断，给调度器提供时钟事件。 | 先看到两个任务主动让出 CPU 并交替打印，再看到时间片轮转。 [调度接口](../../include/task/scheduler.hpp) · [Trap 开发计划](../plan/trap.md) |
 | 锁和信号量 | 保护共享数据。自旋锁用原子操作竞争锁，阻塞式互斥锁和信号量需要任务等待与唤醒。 | 两个任务反复更新同一个余额，运行结果符合预期。 [同步接口](../../include/sync/primitives.hpp) |

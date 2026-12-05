@@ -1,6 +1,7 @@
 #include <drivers/ata.hpp>
 #include <fs/fat32.hpp>
 #include <fs/vfs.hpp>
+#include <gui/desktop.hpp>
 #include <kernel/console.hpp>
 
 namespace fs::fat32 {
@@ -742,7 +743,11 @@ bool create_file(const char* path) {
     entry.first_cluster_high = 0;
     entry.first_cluster_low = 0;
     entry.file_size = 0;
-    return add_dir_entry(parent.first_cluster, entry);
+    if (!add_dir_entry(parent.first_cluster, entry)) {
+        return false;
+    }
+    gui::desktop::debug_log("FAT32 create_file: %s", path);
+    return true;
 }
 
 bool create_directory(const char* path) {
@@ -805,6 +810,7 @@ bool create_directory(const char* path) {
         (void)free_cluster_chain(new_cluster);
         return false;
     }
+    gui::desktop::debug_log("FAT32 mkdir: %s (cluster=%u)", path, static_cast<unsigned>(new_cluster));
     return true;
 }
 
@@ -879,7 +885,12 @@ bool write_file(const char* path, const void* data, size_t size) {
     entries[loc.slot_index].first_cluster_high = static_cast<uint16_t>(first_cluster >> 16);
     entries[loc.slot_index].first_cluster_low = static_cast<uint16_t>(first_cluster & 0xffffu);
     entries[loc.slot_index].file_size = static_cast<uint32_t>(size);
-    return drivers::ata::write_sector(loc.sector_lba, sector);
+    if (!drivers::ata::write_sector(loc.sector_lba, sector)) {
+        return false;
+    }
+    gui::desktop::debug_log("FAT32 write: %s (%u B, start_clu=%u)", path,
+                            static_cast<unsigned>(size), static_cast<unsigned>(first_cluster));
+    return true;
 }
 
 bool remove(const char* path) {
@@ -916,7 +927,12 @@ bool remove(const char* path) {
         return false;
     }
     reinterpret_cast<DirEntry*>(sector)[loc.slot_index].name[0] = 0xe5;
-    return drivers::ata::write_sector(loc.sector_lba, sector);
+    if (!drivers::ata::write_sector(loc.sector_lba, sector)) {
+        return false;
+    }
+    gui::desktop::debug_log("FAT32 remove: %s (freed_clu=%u)", path,
+                            static_cast<unsigned>(first_cluster));
+    return true;
 }
 
 bool read_cluster_chain(uint32_t start_cluster, uint32_t* clusters,

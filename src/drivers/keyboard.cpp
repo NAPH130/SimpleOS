@@ -76,6 +76,8 @@ void on_irq() {
     if (extended_prefix) {
         extended_prefix = false;
         switch (scancode) {
+            case 0x1c: push_char('\n'); break; // 小键盘回车（Numpad Enter）
+            case 0x35: push_char('/'); break;  // 小键盘斜杠（Numpad /）
             case 0x48: push_char(key_up); break;
             case 0x50: push_char(key_down); break;
             case 0x4b: push_char(key_left); break;

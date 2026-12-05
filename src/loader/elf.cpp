@@ -1,4 +1,5 @@
 #include <arch/x86_64/paging.hpp>
+#include <gui/desktop.hpp>
 #include <kernel/console.hpp>
 #include <loader/elf.hpp>
 #include <mm/address_space.hpp>
@@ -100,36 +101,49 @@ bool copy_to_address_space(const mm::AddressSpace& space, uintptr_t vaddr,
 
 }
 
-bool inspect_elf(const void* image, size_t image_size, ElfInfo& info) {
-    const auto* bytes = static_cast<const uint8_t*>(image);
+bool inspect_elf_header(const void* header_bytes, size_t header_size,
+                        size_t total_file_size, ElfInfo& info) {
+    const auto* bytes = static_cast<const uint8_t*>(header_bytes);
     const Elf64Ehdr* ehdr = nullptr;
-    if (!validate_header(bytes, image_size, ehdr)) {
+    if (total_file_size < header_size || !validate_header(bytes, header_size, ehdr)) {
         return false;
     }
 
     const auto* phdrs = reinterpret_cast<const Elf64Phdr*>(bytes + ehdr->e_phoff);
-    uint16_t load_count = 0;
+    ElfInfo parsed{};
     for (uint16_t i = 0; i < ehdr->e_phnum; ++i) {
         if (phdrs[i].p_type == pt_load && phdrs[i].p_memsz > 0) {
             if (phdrs[i].p_filesz > phdrs[i].p_memsz
-                || phdrs[i].p_offset > image_size
-                || phdrs[i].p_filesz > image_size - phdrs[i].p_offset) {
+                || phdrs[i].p_offset > total_file_size
+                || phdrs[i].p_filesz > total_file_size - phdrs[i].p_offset) {
                 return false;
             }
-            ++load_count;
+            if (parsed.load_segment_count < ElfInfo::max_segments) {
+                auto& seg = parsed.segments[parsed.load_segment_count];
+                seg.vaddr = static_cast<uintptr_t>(phdrs[i].p_vaddr);
+                seg.offset = phdrs[i].p_offset;
+                seg.filesz = phdrs[i].p_filesz;
+                seg.memsz = phdrs[i].p_memsz;
+                seg.flags = phdrs[i].p_flags;
+            }
+            ++parsed.load_segment_count;
         }
     }
-    if (load_count == 0) {
+    if (parsed.load_segment_count == 0) {
         return false;
     }
 
-    info.type = ehdr->e_type;
-    info.machine = ehdr->e_machine;
-    info.entry = static_cast<uintptr_t>(ehdr->e_entry);
-    info.phoff = ehdr->e_phoff;
-    info.phnum = ehdr->e_phnum;
-    info.load_segment_count = load_count;
+    parsed.type = ehdr->e_type;
+    parsed.machine = ehdr->e_machine;
+    parsed.entry = static_cast<uintptr_t>(ehdr->e_entry);
+    parsed.phoff = ehdr->e_phoff;
+    parsed.phnum = ehdr->e_phnum;
+    info = parsed;
     return true;
+}
+
+bool inspect_elf(const void* image, size_t image_size, ElfInfo& info) {
+    return inspect_elf_header(image, image_size, image_size, info);
 }
 
 bool dump_elf_info(const char* label, const void* image, size_t image_size) {
@@ -238,6 +252,8 @@ bool load_elf(const void* image, size_t image_size,
     }
 
     entry = static_cast<uintptr_t>(ehdr->e_entry);
+    gui::desktop::debug_log("ELF64 load ok: entry=%p segments=%u",
+                            reinterpret_cast<void*>(entry), static_cast<unsigned>(mapped_count));
     return true;
 }
 

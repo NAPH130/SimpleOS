@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boot/limine.hpp>
+#include <boot/boot.hpp>
 #include <drivers/mouse.hpp>
 #include <stddef.h>
 #include <stdint.h>
@@ -9,6 +9,7 @@ namespace gui::desktop {
 
 enum class Focus {
     shell,
+    debug_tab,
     files,
     file_tab,
 };
@@ -22,6 +23,7 @@ enum class Control {
     fm_delete,
     fm_confirm_yes,
     fm_confirm_no,
+    debug_clear,
     tab_edit,
     tab_save,
     tab_cancel,
@@ -66,6 +68,11 @@ void terminal_put_char(char character);
 
 // 清空图形终端窗口内容并归位光标。
 void terminal_clear();
+
+// 仅写入 GUI 固定 * Debug 控制台标签页的调试日志（不写入 COM1 串口或 * Shell 标签页）。
+void debug_log(const char* format, ...);
+void debug_clear();
+size_t debug_log_count();
 
 // 同步当前工作目录并刷新左侧文件列表与已打开的文件标签页。
 void set_terminal_cwd(const char* cwd);

@@ -1,6 +1,6 @@
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/trap.hpp>
-#include <boot/limine.hpp>
+#include <boot/boot.hpp>
 #include <drivers/ata.hpp>
 #include <drivers/keyboard.hpp>
 #include <drivers/mouse.hpp>
@@ -39,11 +39,11 @@ bool run_memory_post() {
 
 }
 
-// Limine 根据 ELF 入口地址进入此函数，C 链接避免 C++ 名字改编。
+// 自研 Stage 2 Bootloader 经 src/boot/entry.S 拆除低半区临时映射后跳入此函数。
 extern "C" [[noreturn]] void kernel_main() {
     serial::init();
 
-    // 若 Limine 提供了线性帧缓冲，启用 GUI 桌面并将控制台输出双路镜像至图形终端。
+    // 若自研 Bootloader 通过 VBE 初始化了线性帧缓冲，启用 GUI 桌面并将控制台输出双路镜像至图形终端。
     boot::FramebufferInfo fb{};
     const bool has_gui = boot::get_framebuffer(fb) && gui::desktop::init(fb);
     if (has_gui) {
@@ -53,15 +53,25 @@ extern "C" [[noreturn]] void kernel_main() {
     serial::write(startup_banner);
     kprintf_log(LogLevel::INFO, "Starting SimpleOS boot self-test...\n");
 
-    if (!boot::limine_base_revision_supported()) {
-        kprintf_log(LogLevel::ERROR, "Unsupported Limine base revision.\n");
+    if (!boot::boot_protocol_valid()) {
+        kprintf_log(LogLevel::ERROR, "Invalid SimpleOS BootInfo handoff.\n");
         x86_64::halt();
     }
     if (has_gui) {
-        kprintf_log(LogLevel::INFO, "[OK] Limine protocol accepted (GUI %ux%u@%ubpp).\n",
+        kprintf_log(LogLevel::INFO, "[OK] SimpleOS bootloader accepted (GUI %ux%u@%ubpp).\n",
                     static_cast<unsigned>(fb.width), static_cast<unsigned>(fb.height), fb.bpp);
+        if (const auto* bi = boot::boot_info()) {
+            gui::desktop::debug_log("BootInfo: pml4=%p hhdm=%p regions=%u",
+                                    reinterpret_cast<void*>(static_cast<uintptr_t>(bi->pml4_phys)),
+                                    reinterpret_cast<void*>(static_cast<uintptr_t>(bi->hhdm_offset)),
+                                    static_cast<unsigned>(bi->memory_region_count));
+            gui::desktop::debug_log("VBE FB: phys=%p %ux%u@%ubpp pitch=%u",
+                                    reinterpret_cast<void*>(static_cast<uintptr_t>(bi->framebuffer.phys_address)),
+                                    static_cast<unsigned>(fb.width), static_cast<unsigned>(fb.height),
+                                    fb.bpp, static_cast<unsigned>(fb.pitch));
+        }
     } else {
-        kprintf_log(LogLevel::INFO, "[OK] Limine protocol accepted (serial console mode).\n");
+        kprintf_log(LogLevel::INFO, "[OK] SimpleOS bootloader accepted (serial console mode).\n");
     }
 
     // 静默验证 GDT/TSS/IDT 与 #BP 异常返回路径，不在开机日志打印 DEBUG 信息。
@@ -73,6 +83,8 @@ extern "C" [[noreturn]] void kernel_main() {
         x86_64::halt();
     }
     kprintf_log(LogLevel::INFO, "[OK] GDT/TSS/IDT and trap self-test passed.\n");
+    gui::desktop::debug_log("Trap POST: GDT/TSS/IDT loaded, int3 #BP count=%u",
+                            static_cast<unsigned>(x86_64::breakpoint_count()));
 
     if (!boot::initialize_physical_memory() || !run_memory_post()) {
         kprintf_log(LogLevel::ERROR, "Physical memory and kernel heap self-test failed.\n");
@@ -82,6 +94,9 @@ extern "C" [[noreturn]] void kernel_main() {
     kprintf_log(LogLevel::INFO, "[OK] Physical memory (%u MiB, %u frames) and kernel heap ready.\n",
                 static_cast<unsigned>((mem.total_frames * 4) / 1024),
                 static_cast<unsigned>(mem.total_frames));
+    gui::desktop::debug_log("Memory POST: total=%u frames (%u MiB), kmalloc(64)+kfree ok",
+                            static_cast<unsigned>(mem.total_frames),
+                            static_cast<unsigned>((mem.total_frames * 4) / 1024));
 
     task::SchedulerConfig sched_cfg{};
     sched_cfg.policy = task::Policy::mlfq;
@@ -102,11 +117,19 @@ extern "C" [[noreturn]] void kernel_main() {
     }
     kprintf_log(LogLevel::INFO, "[OK] PIC, PIT (100 Hz), PS/2 keyboard%s and MLFQ scheduler ready.\n",
                 has_mouse ? "/mouse" : "");
+    gui::desktop::debug_log("IRQ POST: PIT=100Hz, PS/2 kbd=IRQ1, mouse=%s (%d,%d)",
+                            has_mouse ? "IRQ12" : "none",
+                            drivers::mouse::cursor_x(), drivers::mouse::cursor_y());
 
     if (drivers::ata::init() && fs::fat32::mount()) {
         const auto& vol = fs::fat32::volume_info();
         kprintf_log(LogLevel::INFO, "[OK] ATA disk and FAT32 volume '%s' mounted.\n",
                     vol.volume_label);
+        gui::desktop::debug_log("ATA/FAT32: model='%s' sectors=%u root_clu=%u data_lba=%u",
+                                drivers::ata::model_name(),
+                                static_cast<unsigned>(drivers::ata::sector_count()),
+                                static_cast<unsigned>(vol.root_cluster),
+                                static_cast<unsigned>(vol.first_data_lba));
     } else {
         kprintf_log(LogLevel::WARN, "No ATA FAT32 disk detected; storage commands unavailable.\n");
     }

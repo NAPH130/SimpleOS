@@ -2,7 +2,7 @@
 
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/trap.hpp>
-#include <boot/limine.hpp>
+#include <boot/boot.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/console.hpp>
 
@@ -16,7 +16,7 @@ inline void require_trap_test(bool passed, const char* diagnostic) {
 
 inline void initialize_trap_test() {
     serial::init();
-    require_trap_test(boot::limine_base_revision_supported(), "Unsupported Limine base revision.");
+    require_trap_test(boot::boot_protocol_valid(), "Invalid SimpleOS BootInfo handoff.");
     x86_64::initialize_traps();
 }
 

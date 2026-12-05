@@ -6,39 +6,39 @@ scenario=${1:-boot}
 build_dir=${2:-build}
 case "$scenario" in
     boot)
-        image=$build_dir/simpleos.iso
+        image=$build_dir/simpleos.img
         log=$build_dir/boot-test.log
         ;;
     ud|gp|pf|de|ss|df|ring3|syscall)
-        image=$build_dir/tests/trap-$scenario.iso
+        image=$build_dir/tests/trap-$scenario.img
         log=$build_dir/tests/trap-$scenario.log
         ;;
     frames)
-        image=$build_dir/tests/frames.iso
+        image=$build_dir/tests/frames.img
         log=$build_dir/tests/frames-test.log
         ;;
     timer)
-        image=$build_dir/tests/sched-timer.iso
+        image=$build_dir/tests/sched-timer.img
         log=$build_dir/tests/sched-timer.log
         ;;
     sched-coop)
-        image=$build_dir/tests/sched-coop.iso
+        image=$build_dir/tests/sched-coop.img
         log=$build_dir/tests/sched-coop.log
         ;;
     sched-preempt)
-        image=$build_dir/tests/sched-preempt.iso
+        image=$build_dir/tests/sched-preempt.img
         log=$build_dir/tests/sched-preempt.log
         ;;
     sync)
-        image=$build_dir/tests/sync.iso
+        image=$build_dir/tests/sync.img
         log=$build_dir/tests/sync-test.log
         ;;
     fs)
-        image=$build_dir/tests/fs-elf.iso
+        image=$build_dir/tests/fs-elf.img
         log=$build_dir/tests/fs-elf.log
         ;;
     gui)
-        image=$build_dir/tests/gui-shell.iso
+        image=$build_dir/tests/gui-shell.img
         log=$build_dir/tests/gui-shell.log
         ;;
     *)
@@ -51,18 +51,21 @@ status=0
 if [ "$scenario" = gui ]; then
     # GUI 自检会向 FAT32 写入/创建/删除文件，使用独立副本避免污染并行只读自检镜像。
     cp "$build_dir/tests/fat32.img" "$build_dir/tests/fat32-gui.img"
-    timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
-        -drive file="$build_dir/tests/fat32-gui.img",format=raw,if=ide,index=0 \
-        -display none -serial file:"$log" -monitor none -no-reboot \
+    timeout 15s qemu-system-x86_64 \
+        -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
+        -drive file="$build_dir/tests/fat32-gui.img",format=raw,if=ide,index=1 \
+        -boot c -m 128M -display none -serial file:"$log" -monitor none -no-reboot \
         || status=$?
 elif [ "$scenario" = fs ] || [ "$scenario" = boot ]; then
-    timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
-        -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=0,file.locking=off \
-        -display none -serial file:"$log" -monitor none -no-reboot \
+    timeout 15s qemu-system-x86_64 \
+        -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
+        -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=1,file.locking=off \
+        -boot c -m 128M -display none -serial file:"$log" -monitor none -no-reboot \
         || status=$?
 else
-    timeout 15s qemu-system-x86_64 -cdrom "$image" -boot d -m 128M \
-        -display none -serial file:"$log" -monitor none -no-reboot \
+    timeout 15s qemu-system-x86_64 \
+        -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
+        -boot c -m 128M -display none -serial file:"$log" -monitor none -no-reboot \
         || status=$?
 fi
 if [ "$status" -ne 124 ]; then
@@ -204,8 +207,8 @@ if [ "$scenario" != boot ]; then
                     exit 1
                 fi
             done
-            if grep -q '\[ERROR\]' "$log"; then
-                echo "Unexpected ERROR log in GUI shell test:" >&2
+            if grep -q '\[ERROR\]' "$log" || grep -q '\[DEBUG\]' "$log"; then
+                echo "Unexpected ERROR or DEBUG log leaked to serial in GUI shell test:" >&2
                 cat "$log" >&2
                 exit 1
             fi
@@ -232,7 +235,7 @@ if [ "$(head -n 1 "$log")" != "$banner_top" ]; then
 fi
 for pattern in \
     "Starting SimpleOS boot self-test..." \
-    "\[OK\] Limine protocol accepted" \
+    "\[OK\] SimpleOS bootloader accepted" \
     "\[OK\] GDT/TSS/IDT and trap self-test passed." \
     "\[OK\] Physical memory (" \
     "\[OK\] PIC, PIT (100 Hz), PS/2 keyboard/mouse and MLFQ scheduler ready." \

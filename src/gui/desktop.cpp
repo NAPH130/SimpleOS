@@ -10,6 +10,7 @@
 #include <loader/elf.hpp>
 #include <mm/memory.hpp>
 #include <task/scheduler.hpp>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,6 +28,8 @@ constexpr uint32_t col_select_bg = 0xe0f2feu;
 constexpr uint32_t col_border = 0xcbd5e1u;
 constexpr uint32_t col_accent = 0x0284c7u;
 constexpr uint32_t col_shell_accent = 0x15803du;
+constexpr uint32_t col_debug_accent = 0x6d28d9u;
+constexpr uint32_t col_debug_toolbar = 0xf5f3ffu;
 constexpr uint32_t col_text = 0x0f172au;
 constexpr uint32_t col_muted = 0x475569u;
 constexpr uint32_t col_term_bg = 0xffffffu;
@@ -53,7 +56,10 @@ constexpr size_t max_term_cols = 128;
 constexpr size_t max_term_rows = 64;
 constexpr size_t max_fm_entries = 64;
 constexpr size_t max_input_len = 160;
-constexpr size_t max_tabs = 6; // Tab 0 固定为不可关闭的 Shell，另支持最多 5 个已打开文件标签。
+constexpr size_t pinned_tabs = 2; // Tab 0 固定为 * Shell，Tab 1 固定为 * Debug，均不可关闭。
+constexpr size_t max_tabs = 7;    // 2 个固定标签 + 最多 5 个可关闭文件标签。
+constexpr size_t max_debug_lines = 128;
+constexpr size_t max_debug_line_len = 112;
 
 // 12x16 经典黑白描边箭头指针：'#' 黑色描边，'.' 白色填充，' ' 透明。
 constexpr const char* cursor_sprite[cursor_h] = {
@@ -89,6 +95,7 @@ struct Rect {
 
 struct OpenTab {
     bool is_shell = false;
+    bool is_debug = false;
     bool is_elf = false;
     char title[20]{};
     char path[128]{};
@@ -132,14 +139,35 @@ char fm_input[max_input_len]{};
 size_t fm_input_len = 0;
 char fm_status[96] = "Enter:Open  N:File  M:Dir  D:Del";
 
-// 右侧仿浏览器标签页状态（tabs[0] 永远为 Shell，不可关闭）。
+// 右侧仿浏览器标签页状态（tabs[0] = * Shell，tabs[1] = * Debug，均永久固定不可关闭）。
 OpenTab tabs[max_tabs]{};
-size_t num_tabs = 1;
+size_t num_tabs = pinned_tabs;
 size_t current_tab = 0;
 bool tab_editing = false;
 char edit_buf[max_input_len]{};
 size_t edit_len = 0;
 char tab_status[96] = "";
+
+// 固定 * Debug 控制台标签页的环形日志缓冲区（零堆分配，不写入 COM1 串口）。
+struct DebugEntry {
+    uint64_t tick = 0;
+    char text[max_debug_line_len]{};
+};
+DebugEntry debug_ring[max_debug_lines]{};
+size_t debug_head = 0;
+size_t debug_count = 0;
+uint64_t debug_total_events = 0;
+Rect debug_btn_clear{};
+
+bool is_pinned_tab(size_t index) {
+    return index < pinned_tabs;
+}
+
+Focus focus_for_tab(size_t index) {
+    if (index == 0) return Focus::shell;
+    if (index == 1) return Focus::debug_tab;
+    return Focus::file_tab;
+}
 
 // 软件鼠标光标（背景像素保存/恢复，无闪烁拖影）与可点击控件命中区域。
 bool cursor_enabled = false;
@@ -390,6 +418,22 @@ size_t append_uint(char* dst, size_t pos, size_t cap, uint64_t val) {
     return pos;
 }
 
+size_t append_hex(char* dst, size_t pos, size_t cap, uint64_t val) {
+    static constexpr char hex[] = "0123456789abcdef";
+    char tmp[16]{};
+    size_t len = 0;
+    do {
+        tmp[len++] = hex[val & 0xfu];
+        val >>= 4;
+    } while (val != 0);
+    pos = append_str(dst, pos, cap, "0x");
+    while (len > 0 && pos + 1 < cap) {
+        dst[pos++] = tmp[--len];
+    }
+    dst[pos] = '\0';
+    return pos;
+}
+
 char to_upper(char c) {
     return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
 }
@@ -457,6 +501,7 @@ void redraw_terminal_all() {
         return;
     }
     CursorHideGuard guard;
+    debug_btn_clear = {};
     tab_btn_edit = {};
     tab_btn_save = {};
     tab_btn_cancel = {};
@@ -506,15 +551,20 @@ void apply_ansi_sgr(unsigned code) {
     }
 }
 
-// 绘制右侧仿浏览器顶部标签栏：Tab 0 固定为 Shell（无关闭按钮），其余为已打开文件标签（带可点击 x 关闭按钮）。
+// 绘制右侧仿浏览器顶部标签栏：Tab 0 (* Shell) 与 Tab 1 (* Debug) 永久固定不可关闭，其余为已打开文件标签（带可点击 x 关闭按钮）。
 void draw_browser_tab_bar() {
     if (!active) {
         return;
     }
     CursorHideGuard guard;
-    const bool right_focused = (active_focus == Focus::shell || active_focus == Focus::file_tab);
-    const uint32_t frame_col = right_focused
-        ? (current_tab == 0 ? col_shell_accent : col_accent) : col_border;
+    const bool right_focused = (active_focus != Focus::files);
+    uint32_t active_accent = col_accent;
+    if (current_tab == 0) {
+        active_accent = col_shell_accent;
+    } else if (current_tab == 1) {
+        active_accent = col_debug_accent;
+    }
+    const uint32_t frame_col = right_focused ? active_accent : col_border;
 
     fill_rect(right_win.x, right_win.y, right_win.w, tab_bar_h, col_tab_bar);
     fill_rect(right_win.x, right_win.y + tab_bar_h - 1, right_win.w, 1, col_border);
@@ -526,8 +576,8 @@ void draw_browser_tab_bar() {
 
     uint32_t tx = right_win.x + 6;
     const uint32_t avail_w = right_win.w > 12 ? (right_win.w - 12) : 0;
-    const uint32_t tab_w = (num_tabs > 0 && avail_w / num_tabs < 150)
-        ? static_cast<uint32_t>(avail_w / num_tabs) : 150;
+    const uint32_t tab_w = (num_tabs > 0 && avail_w / num_tabs < 138)
+        ? static_cast<uint32_t>(avail_w / num_tabs) : 138;
 
     for (size_t i = 0; i < num_tabs; ++i) {
         const bool is_active = (i == current_tab);
@@ -542,22 +592,29 @@ void draw_browser_tab_bar() {
         fill_rect(tx + tab_w - 5, ty, 1, th, col_border);
 
         if (is_active) {
+            uint32_t bar_col = col_accent;
+            if (tabs[i].is_shell) bar_col = col_shell_accent;
+            else if (tabs[i].is_debug) bar_col = col_debug_accent;
             // 活动标签顶部高亮色条，底部与白色内容区无缝连通。
-            fill_rect(tx + 1, ty, tab_w - 6, 3, tabs[i].is_shell ? col_shell_accent : col_accent);
+            fill_rect(tx + 1, ty, tab_w - 6, 3, bar_col);
             fill_rect(tx + 1, right_win.y + tab_bar_h - 1, tab_w - 6, 1, col_bg);
         }
 
         char label[20]{};
         if (tabs[i].is_shell) {
             (void)append_str(label, 0, sizeof(label), "* Shell");
+        } else if (tabs[i].is_debug) {
+            (void)append_str(label, 0, sizeof(label), "* Debug");
         } else {
             (void)append_str(label, 0, sizeof(label), tabs[i].title);
         }
-        const uint32_t text_max = (tab_w > 34) ? ((tab_w - 34) / cell_w) : 1;
+        const bool pinned = is_pinned_tab(i);
+        const uint32_t pad_right = pinned ? 14u : 30u;
+        const uint32_t text_max = (tab_w > pad_right) ? ((tab_w - pad_right) / cell_w) : 1;
         draw_text_clipped(tx + 8, ty + (is_active ? 8 : 6), text_max, label,
                           is_active ? col_text : col_muted, tbg);
 
-        if (!tabs[i].is_shell && tab_w >= 36) {
+        if (!pinned && tab_w >= 36) {
             const uint32_t cx = tx + tab_w - 22;
             const uint32_t cy = ty + (is_active ? 5 : 4);
             const uint32_t ch = th > 9 ? (th - 9) : th;
@@ -571,11 +628,91 @@ void draw_browser_tab_bar() {
     draw_border(right_win, frame_col, right_focused ? 2 : 1);
 }
 
-void draw_file_tab_body() {
-    if (!active || current_tab == 0 || current_tab >= num_tabs) {
+void draw_debug_tab_body() {
+    if (!active || current_tab != 1) {
         return;
     }
     CursorHideGuard guard;
+    tab_btn_edit = {};
+    tab_btn_save = {};
+    tab_btn_cancel = {};
+    tab_btn_run = {};
+    tab_btn_close = {};
+
+    fill_rect(tab_content.x, tab_content.y, tab_content.w, tab_content.h, col_bg);
+
+    // 顶部 Debug 控制台工具栏 + 可点击 [Clear] 按钮。
+    constexpr uint32_t tb_h = 28;
+    fill_rect(tab_content.x, tab_content.y, tab_content.w, tb_h, col_debug_toolbar);
+    fill_rect(tab_content.x, tab_content.y + tb_h, tab_content.w, 1, col_border);
+
+    const uint32_t btn_w = 58;
+    debug_btn_clear = {tab_content.x + tab_content.w - btn_w - 10, tab_content.y + 4, btn_w, 20};
+    draw_button(debug_btn_clear, "Clear", col_debug_accent, col_btn_bg, col_debug_accent);
+
+    const uint32_t px = tab_content.x + 12;
+    char hdr[96]{};
+    size_t p = append_str(hdr, 0, sizeof(hdr), "Debug Console (GUI-only)  |  buffered=");
+    p = append_uint(hdr, p, sizeof(hdr), debug_count);
+    p = append_str(hdr, p, sizeof(hdr), "  total=");
+    p = append_uint(hdr, p, sizeof(hdr), debug_total_events);
+    const uint32_t hdr_max = (tab_content.w > btn_w + 34) ? ((tab_content.w - btn_w - 34) / cell_w) : 0;
+    draw_text_clipped(px, tab_content.y + 8, hdr_max, hdr, col_debug_accent, col_debug_toolbar);
+
+    const uint32_t footer_h = 24;
+    const uint32_t footer_y = tab_content.y + tab_content.h - footer_h;
+    const uint32_t list_y = tab_content.y + tb_h + 8;
+    const uint32_t line_h = 14;
+    const uint32_t avail_h = (footer_y > list_y + 4) ? (footer_y - list_y - 4) : 0;
+    const size_t max_rows = avail_h / line_h;
+    const uint32_t max_chars = (tab_content.w > 24) ? ((tab_content.w - 24) / cell_w) : 0;
+
+    if (debug_count == 0) {
+        draw_text_clipped(px, list_y, max_chars,
+                          "(No debug events yet - interact with GUI, FAT32, or Shell to trace.)",
+                          col_muted, col_bg);
+    } else if (max_rows > 0) {
+        const size_t show = (debug_count < max_rows) ? debug_count : max_rows;
+        const size_t oldest = (debug_head + max_debug_lines - debug_count) % max_debug_lines;
+        const size_t start_offset = debug_count - show;
+        for (size_t i = 0; i < show; ++i) {
+            const DebugEntry& entry = debug_ring[(oldest + start_offset + i) % max_debug_lines];
+            const uint32_t ry = list_y + static_cast<uint32_t>(i) * line_h;
+
+            char prefix[24]{};
+            size_t pp = append_str(prefix, 0, sizeof(prefix), "[");
+            pp = append_uint(prefix, pp, sizeof(prefix), entry.tick);
+            pp = append_str(prefix, pp, sizeof(prefix), "]");
+            while (pp < 7) {
+                prefix[pp++] = ' ';
+            }
+            prefix[pp] = '\0';
+
+            uint32_t cx = px;
+            draw_text_clipped(cx, ry, pp, prefix, col_muted, col_bg);
+            cx += static_cast<uint32_t>(pp) * cell_w;
+            draw_text_clipped(cx, ry, 8, "[DEBUG] ", col_blue, col_bg);
+            cx += 8 * cell_w;
+            const uint32_t used_cols = static_cast<uint32_t>(pp) + 8;
+            if (max_chars > used_cols) {
+                draw_text_clipped(cx, ry, max_chars - used_cols, entry.text, col_text, col_bg);
+            }
+        }
+    }
+
+    fill_rect(tab_content.x, footer_y - 1, tab_content.w, 1, col_border);
+    fill_rect(tab_content.x, footer_y, tab_content.w, footer_h, col_header);
+    draw_text_clipped(px, footer_y + 6, max_chars,
+                      "Pinned Debug tab (unclosable) | [C] Clear  [</>] Tabs  [Tab] Files",
+                      col_muted, col_header);
+}
+
+void draw_file_tab_body() {
+    if (!active || is_pinned_tab(current_tab) || current_tab >= num_tabs) {
+        return;
+    }
+    CursorHideGuard guard;
+    debug_btn_clear = {};
     tab_btn_edit = {};
     tab_btn_save = {};
     tab_btn_cancel = {};
@@ -680,16 +817,17 @@ void draw_file_tab_body() {
         draw_text_clipped(box.x + 8, box.y + 10, max_chars > 3 ? max_chars - 3 : 0,
                           display, col_text, col_input_bg);
     } else if (tab.is_elf) {
-        uint8_t hdr[512]{};
+        uint8_t hdr[1024]{};
         size_t got = 0;
         loader::ElfInfo elf{};
         if (fs::read_file(tab.path, 0, hdr, sizeof(hdr), got)
-            && loader::inspect_elf(hdr, got, elf)) {
+            && loader::inspect_elf_header(hdr, got, info.file_size, elf)) {
             draw_text_clipped(px, py, max_chars, "ELF64 Executable Binary (ET_EXEC / x86_64)",
                               col_green, col_bg);
             py += 20;
-            char row[96]{};
-            p = append_str(row, 0, sizeof(row), "Entry Point      : 0x400000");
+            char row[112]{};
+            p = append_str(row, 0, sizeof(row), "Entry Point      : ");
+            (void)append_hex(row, p, sizeof(row), elf.entry);
             draw_text_clipped(px, py, max_chars, row, col_text, col_bg);
             py += 16;
             p = append_str(row, 0, sizeof(row), "Program Headers  : ");
@@ -698,9 +836,36 @@ void draw_file_tab_body() {
             p = append_uint(row, p, sizeof(row), elf.load_segment_count);
             (void)append_str(row, p, sizeof(row), ")");
             draw_text_clipped(px, py, max_chars, row, col_text, col_bg);
-            py += 24;
+            py += 20;
+
+            const size_t seg_show = elf.load_segment_count < loader::ElfInfo::max_segments
+                ? elf.load_segment_count : loader::ElfInfo::max_segments;
+            for (size_t i = 0; i < seg_show && py + 44 < footer_y; ++i) {
+                const auto& seg = elf.segments[i];
+                char perms[4] = {
+                    (seg.flags & 4u) ? 'R' : '-',
+                    (seg.flags & 2u) ? 'W' : '-',
+                    (seg.flags & 1u) ? 'X' : '-',
+                    '\0',
+                };
+                p = append_str(row, 0, sizeof(row), "  PT_LOAD[");
+                p = append_uint(row, p, sizeof(row), i);
+                p = append_str(row, p, sizeof(row), "]: vaddr=");
+                p = append_hex(row, p, sizeof(row), seg.vaddr);
+                p = append_str(row, p, sizeof(row), " off=");
+                p = append_hex(row, p, sizeof(row), seg.offset);
+                p = append_str(row, p, sizeof(row), " file=");
+                p = append_uint(row, p, sizeof(row), seg.filesz);
+                p = append_str(row, p, sizeof(row), " mem=");
+                p = append_uint(row, p, sizeof(row), seg.memsz);
+                p = append_str(row, p, sizeof(row), " ");
+                (void)append_str(row, p, sizeof(row), perms);
+                draw_text_clipped(px, py, max_chars, row, col_muted, col_bg);
+                py += 16;
+            }
+            py += 10;
             draw_text_clipped(px, py, max_chars,
-                              "Press [Enter] or [R] to load into isolated Ring 3 page tables & run in Shell.",
+                              "Click [Run ELF] or press [Enter]/[R] to load into isolated Ring 3 & run.",
                               col_accent, col_bg);
         } else {
             draw_text_clipped(px, py, max_chars, "Invalid ELF64 header.", col_red, col_bg);
@@ -753,6 +918,8 @@ void draw_right_workspace() {
     draw_browser_tab_bar();
     if (current_tab == 0) {
         redraw_terminal_all();
+    } else if (current_tab == 1) {
+        draw_debug_tab_body();
     } else {
         draw_file_tab_body();
     }
@@ -905,7 +1072,7 @@ void activate_tab(size_t index, bool focus_right) {
     tab_editing = false;
     tab_status[0] = '\0';
     if (focus_right) {
-        active_focus = (current_tab == 0) ? Focus::shell : Focus::file_tab;
+        active_focus = focus_for_tab(current_tab);
     }
     draw_file_manager();
     draw_right_workspace();
@@ -914,8 +1081,9 @@ void activate_tab(size_t index, bool focus_right) {
 
 void open_file_in_tab(const char* name, const char* full_path) {
     // 若该文件已在标签栏打开，直接切到该标签页。
-    for (size_t i = 1; i < num_tabs; ++i) {
+    for (size_t i = pinned_tabs; i < num_tabs; ++i) {
         if (str_eq_ci(tabs[i].path, full_path)) {
+            debug_log("GUI tab reuse[%u]: %s", static_cast<unsigned>(i), full_path);
             activate_tab(i, true);
             return;
         }
@@ -929,11 +1097,14 @@ void open_file_in_tab(const char* name, const char* full_path) {
     OpenTab& slot = tabs[num_tabs];
     slot = {};
     slot.is_shell = false;
+    slot.is_debug = false;
     slot.is_elf = name_ends_with_elf(name);
     (void)append_str(slot.title, 0, sizeof(slot.title), name);
     (void)append_str(slot.path, 0, sizeof(slot.path), full_path);
     const size_t new_index = num_tabs++;
     set_fm_status("Opened tab: ", name);
+    debug_log("GUI tab open[%u]: %s (%s)", static_cast<unsigned>(new_index), full_path,
+              slot.is_elf ? "ELF64" : "text");
     activate_tab(new_index, true);
 }
 
@@ -941,8 +1112,8 @@ void prune_deleted_tabs() {
     if (!fs::fat32::is_mounted()) {
         return;
     }
-    size_t write = 1;
-    for (size_t read = 1; read < num_tabs; ++read) {
+    size_t write = pinned_tabs;
+    for (size_t read = pinned_tabs; read < num_tabs; ++read) {
         fs::fat32::EntryInfo info{};
         if (fs::fat32::lookup(tabs[read].path, info) && !info.is_directory) {
             if (write != read) {
@@ -987,18 +1158,24 @@ void reload_entries_and_select(const char* select_name = nullptr) {
 }
 
 bool close_tab_at(size_t index) {
-    // 索引 0 为固定 Shell 标签，永远不可关闭。
-    if (!active || index == 0 || index >= num_tabs) {
-        set_fm_status("Shell tab is pinned and cannot be closed.");
+    // 索引 0 (* Shell) 与索引 1 (* Debug) 均为永久固定标签，永远不可关闭。
+    if (!active || is_pinned_tab(index) || index >= num_tabs) {
+        set_fm_status(index == 1 ? "Debug tab is pinned and cannot be closed."
+                                 : "Shell tab is pinned and cannot be closed.");
+        debug_log("GUI tab close refused: tab[%u] is pinned", static_cast<unsigned>(index));
         draw_file_manager();
         return false;
     }
+    char closed_path[128]{};
+    (void)append_str(closed_path, 0, sizeof(closed_path), tabs[index].path);
     for (size_t i = index; i + 1 < num_tabs; ++i) {
         tabs[i] = tabs[i + 1];
     }
     --num_tabs;
+    debug_log("GUI tab close[%u]: %s (remaining=%u)", static_cast<unsigned>(index),
+              closed_path, static_cast<unsigned>(num_tabs));
     if (current_tab == index) {
-        const size_t next = (index >= num_tabs) ? (num_tabs - 1) : index;
+        const size_t next = (index >= num_tabs) ? (num_tabs == pinned_tabs ? 0 : num_tabs - 1) : index;
         activate_tab(next, true);
     } else {
         if (current_tab > index) {
@@ -1012,7 +1189,7 @@ bool close_tab_at(size_t index) {
 }
 
 void start_tab_edit() {
-    if (current_tab == 0 || current_tab >= num_tabs || tabs[current_tab].is_elf) {
+    if (is_pinned_tab(current_tab) || current_tab >= num_tabs || tabs[current_tab].is_elf) {
         return;
     }
     const OpenTab& tab = tabs[current_tab];
@@ -1040,7 +1217,7 @@ void start_tab_edit() {
 }
 
 void commit_tab_edit() {
-    if (current_tab == 0 || current_tab >= num_tabs || !tab_editing) {
+    if (is_pinned_tab(current_tab) || current_tab >= num_tabs || !tab_editing) {
         return;
     }
     const OpenTab& tab = tabs[current_tab];
@@ -1053,8 +1230,10 @@ void commit_tab_edit() {
     tab_editing = false;
     if (fs::fat32::write_file(tab.path, payload, p)) {
         set_tab_status("Saved to FAT32: ", tab.path);
+        debug_log("GUI save file: %s (%u B)", tab.path, static_cast<unsigned>(p));
     } else {
         set_tab_status("Save failed: ", tab.path);
+        debug_log("GUI save failed: %s", tab.path);
     }
     reload_entries_and_select();
     refresh_status();
@@ -1070,11 +1249,12 @@ void cancel_tab_edit() {
 }
 
 void run_active_elf_tab() {
-    if (current_tab == 0 || current_tab >= num_tabs || !tabs[current_tab].is_elf) {
+    if (is_pinned_tab(current_tab) || current_tab >= num_tabs || !tabs[current_tab].is_elf) {
         return;
     }
     char exec_path[128]{};
     (void)append_str(exec_path, 0, sizeof(exec_path), tabs[current_tab].path);
+    debug_log("GUI run ELF64: %s", exec_path);
     // 切回固定 Shell 标签页以观察 ELF64 实时运行输出。
     activate_tab(0, true);
     kprintf("\n[GUI] exec %s\n", exec_path);
@@ -1118,8 +1298,33 @@ void confirm_delete_selected() {
     refresh_status();
 }
 
+void handle_debug_tab_key(char key) {
+    if (key == drivers::keyboard::key_left) {
+        switch_tab_prev();
+        return;
+    }
+    if (key == drivers::keyboard::key_right) {
+        switch_tab_next();
+        return;
+    }
+    if (key >= '1' && key <= '7') {
+        const size_t idx = static_cast<size_t>(key - '1');
+        if (idx < num_tabs) {
+            activate_tab(idx, true);
+        }
+        return;
+    }
+    if (key == 'c' || key == 'C') {
+        debug_clear();
+        return;
+    }
+    if (key == 'w' || key == 'W' || key == '\x1b') {
+        (void)close_active_tab();
+    }
+}
+
 void handle_file_tab_key(char key) {
-    if (current_tab == 0 || current_tab >= num_tabs) {
+    if (is_pinned_tab(current_tab) || current_tab >= num_tabs) {
         return;
     }
     const OpenTab& tab = tabs[current_tab];
@@ -1157,7 +1362,7 @@ void handle_file_tab_key(char key) {
         switch_tab_next();
         return;
     }
-    if (key >= '1' && key <= '6') {
+    if (key >= '1' && key <= '7') {
         const size_t idx = static_cast<size_t>(key - '1');
         if (idx < num_tabs) {
             activate_tab(idx, true);
@@ -1316,12 +1521,20 @@ bool init(const boot::FramebufferInfo& info) {
     last_click_row = max_fm_entries;
     last_click_tick = 0;
 
-    // Tab 0 永远固定为 Shell，不可关闭。
-    num_tabs = 1;
+    // Tab 0 固定为 * Shell，Tab 1 固定为 * Debug，均永久不可关闭。
+    num_tabs = pinned_tabs;
     current_tab = 0;
     tabs[0] = {};
     tabs[0].is_shell = true;
     (void)append_str(tabs[0].title, 0, sizeof(tabs[0].title), "Shell");
+    tabs[1] = {};
+    tabs[1].is_debug = true;
+    (void)append_str(tabs[1].title, 0, sizeof(tabs[1].title), "Debug");
+
+    debug_head = 0;
+    debug_count = 0;
+    debug_total_events = 0;
+    debug_btn_clear = {};
 
     fill_rect(0, 0, static_cast<uint32_t>(fb.width), static_cast<uint32_t>(fb.height), col_bg);
     fill_rect(0, 0, static_cast<uint32_t>(fb.width), top_bar_h, col_header);
@@ -1371,8 +1584,12 @@ void set_focus(Focus target) {
     if (!active) {
         return;
     }
-    if (target == Focus::file_tab && current_tab == 0) {
-        target = Focus::shell;
+    if (target == Focus::file_tab && is_pinned_tab(current_tab)) {
+        target = focus_for_tab(current_tab);
+    } else if (target == Focus::debug_tab && current_tab != 1) {
+        current_tab = 1;
+    } else if (target == Focus::shell && current_tab != 0) {
+        current_tab = 0;
     }
     active_focus = target;
     if (target != Focus::files) {
@@ -1388,7 +1605,7 @@ void set_focus(Focus target) {
 
 void toggle_focus() {
     if (active_focus == Focus::files) {
-        set_focus(current_tab == 0 ? Focus::shell : Focus::file_tab);
+        set_focus(focus_for_tab(current_tab));
     } else {
         set_focus(Focus::files);
     }
@@ -1428,6 +1645,8 @@ void handle_gui_key(char key) {
     }
     if (active_focus == Focus::files) {
         handle_files_pane_key(key);
+    } else if (active_focus == Focus::debug_tab) {
+        handle_debug_tab_key(key);
     } else if (active_focus == Focus::file_tab) {
         handle_file_tab_key(key);
     }
@@ -1557,6 +1776,9 @@ void refresh_status() {
     if (active_focus == Focus::files) {
         focus_label = "Focus: FILES";
         pill_bg = col_accent;
+    } else if (active_focus == Focus::debug_tab) {
+        focus_label = "Focus: DEBUG";
+        pill_bg = col_debug_accent;
     } else if (active_focus == Focus::file_tab) {
         focus_label = "Focus: TAB";
         pill_bg = col_blue;
@@ -1625,17 +1847,21 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
 
     // 1. 顶部状态栏焦点徽章：点击在左侧文件管理器与右侧活动标签页间切换焦点。
     if (rect_contains(focus_pill_rect, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> focus_pill", nx, ny);
         toggle_focus();
         return;
     }
 
     // 2. 右侧仿浏览器顶部标签栏：优先命中文件标签的关闭按钮 'x'，其次切换标签页。
     for (size_t i = 0; i < num_tabs; ++i) {
-        if (i >= 1 && rect_contains(tab_close_rects[i], nx, ny)) {
+        if (!is_pinned_tab(i) && rect_contains(tab_close_rects[i], nx, ny)) {
+            debug_log("mouse click (%d,%d) -> close tab[%u]", nx, ny, static_cast<unsigned>(i));
             (void)close_tab_at(i);
             return;
         }
         if (rect_contains(tab_rects[i], nx, ny)) {
+            debug_log("mouse click (%d,%d) -> tab[%u] (%s)", nx, ny,
+                      static_cast<unsigned>(i), tabs[i].title);
             activate_tab(i, true);
             return;
         }
@@ -1644,11 +1870,13 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
     // 3. 左侧文件管理器删除确认按钮 [Yes] / [No]。
     if (fm_mode == FmMode::confirm_delete) {
         if (rect_contains(fm_btn_confirm_yes, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [Yes] delete", nx, ny);
             active_focus = Focus::files;
             confirm_delete_selected();
             return;
         }
         if (rect_contains(fm_btn_confirm_no, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [No] cancel delete", nx, ny);
             active_focus = Focus::files;
             fm_mode = FmMode::browse;
             set_fm_status("Delete canceled.");
@@ -1660,12 +1888,14 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
 
     // 4. 左侧文件管理器工具栏按钮：Open / Up / +File / +Dir / Del。
     if (rect_contains(fm_btn_open, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> [Open]", nx, ny);
         active_focus = Focus::files;
         fm_mode = FmMode::browse;
         open_selected_entry();
         return;
     }
     if (rect_contains(fm_btn_up, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> [Up]", nx, ny);
         active_focus = Focus::files;
         fm_mode = FmMode::browse;
         if (kernel::shell::change_dir("..")) {
@@ -1676,6 +1906,7 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
         return;
     }
     if (rect_contains(fm_btn_new_file, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> [+File]", nx, ny);
         active_focus = Focus::files;
         tab_editing = false;
         fm_mode = FmMode::new_file;
@@ -1687,6 +1918,7 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
         return;
     }
     if (rect_contains(fm_btn_new_dir, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> [+Dir]", nx, ny);
         active_focus = Focus::files;
         tab_editing = false;
         fm_mode = FmMode::new_dir;
@@ -1698,6 +1930,7 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
         return;
     }
     if (rect_contains(fm_btn_delete, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> [Del]", nx, ny);
         active_focus = Focus::files;
         tab_editing = false;
         if (fm_selected < fm_count) {
@@ -1727,9 +1960,11 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
                 fm_mode = FmMode::browse;
                 active_focus = Focus::files;
                 if (is_double_click) {
+                    debug_log("mouse dblclick (%d,%d) -> %s", nx, ny, fm_entries[idx].name);
                     last_click_row = max_fm_entries;
                     open_selected_entry();
                 } else {
+                    debug_log("mouse select (%d,%d) -> %s", nx, ny, fm_entries[idx].name);
                     last_click_row = idx;
                     last_click_tick = now;
                     draw_file_manager();
@@ -1743,33 +1978,44 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
         return;
     }
 
-    // 6. 右侧已打开文件标签页的工具栏按钮（Edit / Save / Cancel / Run ELF / Close）。
-    if (current_tab >= 1 && current_tab < num_tabs) {
+    // 6. 固定 * Debug 标签页工具栏 [Clear] 按钮。
+    if (current_tab == 1 && rect_contains(debug_btn_clear, nx, ny)) {
+        debug_clear();
+        return;
+    }
+
+    // 7. 右侧已打开文件标签页的工具栏按钮（Edit / Save / Cancel / Run ELF / Close）。
+    if (!is_pinned_tab(current_tab) && current_tab < num_tabs) {
         if (rect_contains(tab_btn_save, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [Save]", nx, ny);
             commit_tab_edit();
             return;
         }
         if (rect_contains(tab_btn_cancel, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [Cancel]", nx, ny);
             cancel_tab_edit();
             return;
         }
         if (rect_contains(tab_btn_edit, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [Edit]", nx, ny);
             start_tab_edit();
             return;
         }
         if (rect_contains(tab_btn_run, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [Run ELF]", nx, ny);
             run_active_elf_tab();
             return;
         }
         if (rect_contains(tab_btn_close, nx, ny)) {
+            debug_log("mouse click (%d,%d) -> [Close]", nx, ny);
             (void)close_active_tab();
             return;
         }
     }
 
-    // 7. 右侧内容区：点击 Shell 窗口或已打开文件窗口，自动聚焦右侧面板。
+    // 8. 右侧内容区：点击 Shell、Debug 或已打开文件窗口，自动聚焦右侧面板。
     if (rect_contains(tab_content, nx, ny)) {
-        set_focus(current_tab == 0 ? Focus::shell : Focus::file_tab);
+        set_focus(focus_for_tab(current_tab));
     }
 }
 
@@ -1783,6 +2029,7 @@ bool control_center(Control ctrl, int32_t& x, int32_t& y) {
         case Control::fm_delete:      return rect_center(fm_btn_delete, x, y);
         case Control::fm_confirm_yes: return rect_center(fm_btn_confirm_yes, x, y);
         case Control::fm_confirm_no:  return rect_center(fm_btn_confirm_no, x, y);
+        case Control::debug_clear:    return rect_center(debug_btn_clear, x, y);
         case Control::tab_edit:       return rect_center(tab_btn_edit, x, y);
         case Control::tab_save:       return rect_center(tab_btn_save, x, y);
         case Control::tab_cancel:     return rect_center(tab_btn_cancel, x, y);
@@ -1800,7 +2047,7 @@ bool tab_center(size_t index, int32_t& x, int32_t& y) {
 }
 
 bool tab_close_center(size_t index, int32_t& x, int32_t& y) {
-    if (index == 0 || index >= num_tabs) {
+    if (is_pinned_tab(index) || index >= num_tabs) {
         return false;
     }
     return rect_center(tab_close_rects[index], x, y);
@@ -1815,6 +2062,119 @@ bool file_row_center(size_t row_index, int32_t& x, int32_t& y) {
     x = static_cast<int32_t>(fm_win.x + fm_win.w / 2);
     y = static_cast<int32_t>(ry + fm_list_row_h / 2);
     return true;
+}
+
+namespace {
+
+size_t fmt_append_uint_base(char* dst, size_t pos, size_t cap, uint64_t val,
+                            unsigned base, bool upper) {
+    const char* digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char tmp[24]{};
+    size_t len = 0;
+    do {
+        tmp[len++] = digits[val % base];
+        val /= base;
+    } while (val != 0);
+    while (len > 0 && pos + 1 < cap) {
+        dst[pos++] = tmp[--len];
+    }
+    dst[pos] = '\0';
+    return pos;
+}
+
+}
+
+void debug_log(const char* format, ...) {
+    if (!active || format == nullptr) {
+        return;
+    }
+    DebugEntry& slot = debug_ring[debug_head];
+    slot.tick = drivers::pit::ticks();
+    size_t pos = 0;
+    slot.text[0] = '\0';
+
+    va_list args;
+    va_start(args, format);
+    while (*format != '\0' && pos + 1 < max_debug_line_len) {
+        if (*format != '%') {
+            const char ch = *format++;
+            if (ch != '\n' && ch != '\r') {
+                slot.text[pos++] = ch;
+            }
+            continue;
+        }
+        ++format;
+        if (*format == '\0') {
+            break;
+        }
+        switch (*format++) {
+            case '%':
+                slot.text[pos++] = '%';
+                break;
+            case 'c':
+                slot.text[pos++] = static_cast<char>(va_arg(args, int));
+                break;
+            case 's': {
+                const char* s = va_arg(args, const char*);
+                pos = append_str(slot.text, pos, max_debug_line_len, s != nullptr ? s : "(null)");
+                break;
+            }
+            case 'd':
+            case 'i': {
+                const int v = va_arg(args, int);
+                unsigned mag = static_cast<unsigned>(v);
+                if (v < 0 && pos + 1 < max_debug_line_len) {
+                    slot.text[pos++] = '-';
+                    mag = 0u - mag;
+                }
+                pos = fmt_append_uint_base(slot.text, pos, max_debug_line_len, mag, 10, false);
+                break;
+            }
+            case 'u':
+                pos = fmt_append_uint_base(slot.text, pos, max_debug_line_len,
+                                           va_arg(args, unsigned), 10, false);
+                break;
+            case 'x':
+                pos = fmt_append_uint_base(slot.text, pos, max_debug_line_len,
+                                           va_arg(args, unsigned), 16, false);
+                break;
+            case 'X':
+                pos = fmt_append_uint_base(slot.text, pos, max_debug_line_len,
+                                           va_arg(args, unsigned), 16, true);
+                break;
+            case 'p':
+                pos = append_str(slot.text, pos, max_debug_line_len, "0x");
+                pos = fmt_append_uint_base(slot.text, pos, max_debug_line_len,
+                                           reinterpret_cast<uintptr_t>(va_arg(args, void*)), 16, false);
+                break;
+            default:
+                break;
+        }
+    }
+    va_end(args);
+    slot.text[pos] = '\0';
+
+    debug_head = (debug_head + 1) % max_debug_lines;
+    if (debug_count < max_debug_lines) {
+        ++debug_count;
+    }
+    ++debug_total_events;
+
+    if (current_tab == 1) {
+        draw_debug_tab_body();
+    }
+}
+
+void debug_clear() {
+    debug_head = 0;
+    debug_count = 0;
+    if (active && current_tab == 1) {
+        draw_debug_tab_body();
+    }
+}
+
+size_t debug_log_count() {
+    return debug_count;
 }
 
 }

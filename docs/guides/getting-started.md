@@ -1,6 +1,6 @@
 # 构建、运行与验证
 
-当前目标环境是 x86_64 的 WSL Ubuntu。内核使用 GCC 编译 freestanding C++17 和 x86_64 汇编，由 Limine 在 QEMU 的 BIOS 模式下加载。
+当前目标环境是 x86_64 的 WSL Ubuntu。内核使用 GCC 编译 freestanding C++17 和 x86_64 汇编，由完全自研的两阶段 BIOS Bootloader（512 字节 MBR + Stage 2）在 QEMU 的 BIOS 模式下直接加载启动，无需任何外部引导器依赖。
 
 ## 安装依赖
 
@@ -11,16 +11,16 @@ sudo apt install build-essential git xorriso qemu-system-x86
 
 ## 启动内核
 
-- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建 `build/simpleos.iso` 与可写磁盘 `build/simpleos-disk.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`touch`、`mkdir`、`rm`、`echo ... > file`、`cat`、`readelf`、`exec`、`free`、`ps`、`poweroff` 等标准命令。
-- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示白色双栏桌面（左侧 FAT32 图形文件管理器，右侧仿浏览器多标签工作区且 `* Shell` 固定不可关闭），支持 **PS/2 鼠标点击/双击**与键盘快捷键（按 `Tab` 切换焦点）。
+- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建自研 MBR 引导镜像 `build/simpleos.img` 与可写 FAT32 数据盘 `build/simpleos-disk.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`touch`、`mkdir`、`rm`、`echo ... > file`、`cat`、`readelf`、`exec`、`free`、`ps`、`poweroff` 等标准命令。
+- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示白色双栏桌面（左侧 FAT32 图形文件管理器，右侧仿浏览器多标签工作区且 `* Shell` 与 `* Debug` 均固定不可关闭），支持 **PS/2 鼠标点击/双击**与键盘快捷键（按 `Tab` 切换焦点，点击 `* Debug` 或按 `→`/`2` 随时查看全链路内核与 GUI `[DEBUG]` 信息）。
 
-首次生成镜像需要联网获取固定版本的 Limine，之后使用 `build/deps/limine/` 中的缓存。输入 `poweroff` / `shutdown` 可直接触发 ACPI 关机并退出 QEMU，或按 `Ctrl+C` 强制结束。
+构建全程离线完成，无需下载外部引导器。输入 `poweroff` / `shutdown` 可直接触发 ACPI 关机并退出 QEMU，或按 `Ctrl+C` 强制结束。
 
 ```text
 [INFO] Starting SimpleOS boot self-test...
-[INFO] [OK] Limine protocol accepted (GUI 1024x768@32bpp).
+[INFO] [OK] SimpleOS bootloader accepted (GUI 1280x800@32bpp).
 [INFO] [OK] GDT/TSS/IDT and trap self-test passed.
-[INFO] [OK] Physical memory (126 MiB, 32313 frames) and kernel heap ready.
+[INFO] [OK] Physical memory (121 MiB, 31152 frames) and kernel heap ready.
 [INFO] [OK] PIC, PIT (100 Hz), PS/2 keyboard/mouse and MLFQ scheduler ready.
 [INFO] [OK] ATA disk and FAT32 volume 'SIMPLEOS' mounted.
 [INFO] Boot self-test complete. Type 'help' for standard commands.
@@ -46,7 +46,7 @@ simpleos:/$
 | `make test-sched-preempt` | 验证 PIT 驱动的抢占式 RR（无 `sys_yield`）、3 级 MLFQ 降级与 Priority Boost 防饥饿提升，以及物理页帧零泄漏。日志保存在 `build/tests/sched-preempt.log`。 |
 | `make test-sync` | 验证 `SpinLock` 中断保存、无锁银行竞态复现、P/V 信号量银行存取款、`Mutex` 转账守恒与所有权保护、计数信号量生产者-消费者及页帧零泄漏。日志保存在 `build/tests/sync-test.log`。 |
 | `make test-fs` | 挂载真实 FAT32 虚拟磁盘，验证 ATA PIO 读取、FAT32 BPB/目录树/簇链展示、跨簇读取、ELF64 头与 `PT_LOAD` 解析装载、双 ELF64 进程并发执行及页帧零泄漏。日志保存在 `build/tests/fs-elf.log`。 |
-| `make test-gui` | 验证 Limine 线性帧缓冲 GUI 桌面、PS/2 鼠标光标与点击/双击交互、全部标准 Shell 命令执行及物理页帧零泄漏。日志保存在 `build/tests/gui-shell.log`。 |
+| `make test-gui` | 验证 VBE 线性帧缓冲 GUI 桌面、PS/2 鼠标光标与点击/双击交互、全部标准 Shell 命令执行及物理页帧零泄漏。日志保存在 `build/tests/gui-shell.log`。 |
 | `make run-gui` | 以 QEMU 图形窗口模式启动 SimpleOS 白色双栏桌面与仿浏览器多标签终端（支持 PS/2 键鼠与串口输入）。 |
 | `make clean` | 删除 `build/`，包括引导器缓存和测试日志。 |
 

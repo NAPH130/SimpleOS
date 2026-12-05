@@ -28,6 +28,7 @@ constexpr uintptr_t user_arena_begin = 0x400000;
 constexpr uintptr_t user_arena_end = 0x800000;
 
 char cwd[max_path_len] = "/";
+bool reset_line_pending = false;
 
 size_t str_len(const char* s) {
     size_t n = 0;
@@ -495,6 +496,7 @@ bool change_dir(const char* path) {
         }
     }
     gui::desktop::set_terminal_cwd(cwd);
+    gui::desktop::debug_log("Shell cd -> %s", cwd);
     return true;
 }
 
@@ -549,6 +551,10 @@ void run_elf(const char* arg) {
         kprintf("exec: cannot create process\n");
         return;
     }
+    const uint32_t pid = proc->pid;
+    const uintptr_t cr3_root = proc->address_space.page_table_root();
+    gui::desktop::debug_log("Process spawn: pid=%u path=%s cr3=%p",
+                            static_cast<unsigned>(pid), target, reinterpret_cast<void*>(cr3_root));
 
     const bool had_irqs = x86_64::interrupts_enabled();
     x86_64::disable_interrupts();
@@ -562,8 +568,14 @@ void run_elf(const char* arg) {
     }
 
     const int status = proc->exit_status;
+    const auto sched = task::scheduler_stats();
     (void)task::destroy_process(proc);
+    gui::desktop::debug_log("Process exit: pid=%u status=%d switches=%u preempts=%u",
+                            static_cast<unsigned>(pid), status,
+                            static_cast<unsigned>(sched.context_switches),
+                            static_cast<unsigned>(sched.preemptions));
     kprintf("[process exited with status %d]\n", status);
+    reset_line_pending = true;
 }
 
 bool execute_line(const char* line) {
@@ -601,6 +613,7 @@ bool execute_line(const char* line) {
     }
 
     const char* cmd = argv[0];
+    gui::desktop::debug_log("Shell cmd: %s (argc=%d)", cmd, argc);
     if (str_eq(cmd, "help")) {
         cmd_help();
     } else if (str_eq(cmd, "clear")) {
@@ -675,9 +688,20 @@ bool execute_line(const char* line) {
                 gui::desktop::handle_mouse_event(mouse_ev);
                 handled_mouse = true;
             }
+            if (reset_line_pending) {
+                length = 0;
+                line[0] = '\0';
+                reset_line_pending = false;
+            }
             if (handled_mouse) {
                 continue;
             }
+        }
+
+        if (reset_line_pending) {
+            length = 0;
+            line[0] = '\0';
+            reset_line_pending = false;
         }
 
         char ch = 0;

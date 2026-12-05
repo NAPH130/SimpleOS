@@ -6,6 +6,7 @@
 | 在 WSL 中安装依赖、启动 QEMU 或运行测试 | [构建、运行与验证](guides/getting-started.md) |
 | 学过操作系统概念，想对照源码了解内核是怎样实现的 | [从操作系统课到动手写内核](guides/from-concepts-to-kernel.md) |
 | 内核怎么启动、源码各目录负责什么 | [内核架构概览](architecture/overview.md) |
+| 自研 512B MBR 与 Stage 2 64 位引导器怎样实现 | [自研 Bootloader 架构](architecture/bootloader.md) |
 | 物理内存接管、4 KiB 页帧位图与内核堆怎样实现 | [内存管理架构](architecture/memory.md) |
 | 用户虚拟地址怎样动态映射、使用和回收 | [动态用户页映射](architecture/user-paging.md) |
 | 多任务 PCB、上下文切换、PIT 时钟与 RR/MLFQ 调度怎样实现 | [任务管理与调度架构](architecture/scheduler.md) |

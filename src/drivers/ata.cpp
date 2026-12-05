@@ -31,6 +31,7 @@ constexpr uint32_t poll_limit = 1000000;
 constexpr uint32_t max_lba28 = 1u << 28;
 
 bool ready = false;
+uint8_t active_lba_head = 0xe0; // 0xe0 = Primary Master，0xf0 = Primary Slave（数据盘）
 uint32_t total_sectors = 0;
 char model[41]{};
 
@@ -83,19 +84,9 @@ void extract_model(const uint16_t (&identify)[256]) {
     model[length] = '\0';
 }
 
-}
-
-bool init() {
-    ready = false;
-    total_sectors = 0;
-    model[0] = '\0';
-
-    if (x86_64::in8(reg_status) == 0xffu) {
-        return false;
-    }
-
+bool probe_drive(uint8_t select_byte, uint8_t lba_base) {
     x86_64::out8(primary_ctrl, ctrl_disable_irq);
-    x86_64::out8(reg_drive_head, 0xa0); // 选中主通道主盘（Primary Master）。
+    x86_64::out8(reg_drive_head, select_byte);
     delay_400ns();
 
     x86_64::out8(reg_sector_count, 0);
@@ -105,7 +96,8 @@ bool init() {
     x86_64::out8(reg_command, cmd_identify);
     delay_400ns();
 
-    if (x86_64::in8(reg_status) == 0) {
+    const uint8_t st = x86_64::in8(reg_status);
+    if (st == 0 || st == 0xffu) {
         return false;
     }
     if (!wait_not_busy()) {
@@ -130,10 +122,27 @@ bool init() {
         return false;
     }
 
+    active_lba_head = lba_base;
     total_sectors = sectors;
     extract_model(identify);
     ready = true;
     return true;
+}
+
+}
+
+bool init() {
+    ready = false;
+    active_lba_head = 0xe0;
+    total_sectors = 0;
+    model[0] = '\0';
+
+    if (x86_64::in8(reg_status) == 0xffu) {
+        return false;
+    }
+    // 启动盘挂载在 Primary Master (index=0)，FAT32 数据盘挂载在 Primary Slave (index=1)；
+    // 因此优先探测 Primary Slave（0xb0），若未挂载从盘再回退主盘（0xa0）。
+    return probe_drive(0xb0, 0xf0) || probe_drive(0xa0, 0xe0);
 }
 
 bool is_initialized() {
@@ -157,7 +166,7 @@ bool read_sector(uint32_t lba, void* buffer) {
     }
 
     x86_64::out8(primary_ctrl, ctrl_disable_irq);
-    x86_64::out8(reg_drive_head, static_cast<uint8_t>(0xe0u | ((lba >> 24) & 0x0fu)));
+    x86_64::out8(reg_drive_head, static_cast<uint8_t>(active_lba_head | ((lba >> 24) & 0x0fu)));
     x86_64::out8(reg_sector_count, 1);
     x86_64::out8(reg_lba_low, static_cast<uint8_t>(lba & 0xffu));
     x86_64::out8(reg_lba_mid, static_cast<uint8_t>((lba >> 8) & 0xffu));
@@ -185,7 +194,7 @@ bool write_sector(uint32_t lba, const void* buffer) {
     }
 
     x86_64::out8(primary_ctrl, ctrl_disable_irq);
-    x86_64::out8(reg_drive_head, static_cast<uint8_t>(0xe0u | ((lba >> 24) & 0x0fu)));
+    x86_64::out8(reg_drive_head, static_cast<uint8_t>(active_lba_head | ((lba >> 24) & 0x0fu)));
     x86_64::out8(reg_sector_count, 1);
     x86_64::out8(reg_lba_low, static_cast<uint8_t>(lba & 0xffu));
     x86_64::out8(reg_lba_mid, static_cast<uint8_t>((lba >> 8) & 0xffu));

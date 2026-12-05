@@ -1,7 +1,7 @@
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/paging.hpp>
 #include <arch/x86_64/trap.hpp>
-#include <boot/limine.hpp>
+#include <boot/boot.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/console.hpp>
 #include <mm/memory.hpp>
@@ -106,7 +106,7 @@ void verify_kernel_heap() {
 extern "C" [[noreturn]] void kernel_main() {
     serial::init();
     x86_64::initialize_traps();
-    require(boot::limine_base_revision_supported() && boot::initialize_physical_memory(),
+    require(boot::boot_protocol_valid() && boot::initialize_physical_memory(),
             "Cannot initialize the physical frame allocator.");
     verify_reuse();
     verify_kernel_heap();

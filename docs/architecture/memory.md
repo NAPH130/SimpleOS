@@ -1,10 +1,10 @@
 # 内存管理架构
 
-SimpleOS 的内存管理分为三层：物理页帧位图分配器、基于高半区直接映射的内核堆，以及按进程隔离的虚拟地址空间。内核启动后先接管 Limine 提供的可用物理内存，再为页表与内核数据结构提供页级和字节级分配。 [内存接口](../../include/mm/memory.hpp) · [动态用户页映射](user-paging.md)
+SimpleOS 的内存管理分为三层：物理页帧位图分配器、基于高半区直接映射的内核堆，以及按进程隔离的虚拟地址空间。内核启动后先接管自研 Bootloader 通过 BIOS E820 探测整理的可用物理内存，再为页表与内核数据结构提供页级和字节级分配。 [自研 Bootloader](bootloader.md) · [内存接口](../../include/mm/memory.hpp) · [动态用户页映射](user-paging.md)
 
 ```mermaid
 flowchart TD
-    A["Limine 内存地图与 HHDM 直接映射偏移"] --> B["物理页帧分配器（4 KiB 位图）"]
+    A["自研 Bootloader E820 内存地图与 HHDM 偏移"] --> B["物理页帧分配器（4 KiB 位图）"]
     B --> C["内核堆 kmalloc / kfree（连续帧 Arena + 可变块）"]
     B --> D["x86_64 硬件分页（4/5 级页表）"]
     C --> E["AddressSpace 区间描述符"]
@@ -14,9 +14,9 @@ flowchart TD
 
 ## 物理内存接管与 HHDM 直接映射
 
-启动阶段，`boot::initialize_physical_memory()` 向 Limine 读取内存地图（`MemoryMapRequest`）和高半区直接映射偏移（`HhdmRequest`），再通过按索引读取的回调 `usable_range()` 把可用区间交给 `mm::initialize()`。此时内核堆尚未建立，回调机制允许分配器在不依赖动态内存的前提下扫描两遍内存地图。 [引导适配](../../src/boot/limine.cpp) · [物理页帧实现](../../src/mm/physical_frames.cpp)
+启动阶段，`boot::initialize_physical_memory()` 从自研 Bootloader 交接的 `SimpleosBootInfo` 读取经 E820 清洗后的可用内存地图和高半区直接映射偏移（`hhdm_offset`），再通过按索引读取的回调 `usable_range()` 把可用区间交给 `mm::initialize()`。此时内核堆尚未建立，回调机制允许分配器在不依赖动态内存的前提下扫描两遍内存地图。 [引导适配](../../src/boot/boot.cpp) · [物理页帧实现](../../src/mm/physical_frames.cpp)
 
-1. **区间筛选与页对齐。** 仅接管 Limine 标记为可用（`type == 0`）的区间；引导器、内核镜像与设备保留区全部跳过。每个区间起点向上对齐到 4 KiB、终点向下截断，不足整页的区间被忽略。
+1. **区间筛选与页对齐。** 仅接管 E820 标记为可用（`type == 1`）且已排除引导器/页表/内核保留区的区间。每个区间起点向上对齐到 4 KiB、终点向下截断，不足整页的区间被忽略。
 2. **安全校验。** 检查 `direct_map_offset` 页对齐、区间按物理地址严格递增且不重叠，以及物理地址加直接映射偏移不发生溢出。
 3. **元数据自举。** 分配器从容量最大的可用区间开头划出整页，通过直接映射就地构造 `FrameRegion` 描述符数组和各区间位图，随后从该区间的可分配范围中扣除这些元数据页。
 
@@ -48,5 +48,5 @@ flowchart TD
 
 ## 验证
 
-- `make test-frames`：在真实 Limine 内存地图上验证页帧分配顺序、物理独立写入、无效与重复释放拒绝、内核堆对齐/拆分/双向合并/跨页分配与页帧零泄漏归还，以及页帧耗尽后的恢复复用。 [页帧与堆自检源码](../../tests/mm/frames_test.cpp)
+- `make test-frames`：在真实 BIOS E820 内存地图上验证页帧分配顺序、物理独立写入、无效与重复释放拒绝、内核堆对齐/拆分/双向合并/跨页分配与页帧零泄漏归还，以及页帧耗尽后的恢复复用。 [页帧与堆自检源码](../../tests/mm/frames_test.cpp)
 - `make test-syscall`：验证双进程独立页表同虚拟地址隔离、`sys_alloc` / `sys_free` 跨页分配与权限边界、映射失败回滚，以及正常退出与用户态 `#PF` 后的物理页帧完整回收。 [系统调用与地址空间自检](../../tests/trap/syscall_test.cpp) · [构建、运行与验证](../guides/getting-started.md)

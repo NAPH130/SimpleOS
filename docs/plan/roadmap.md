@@ -1,6 +1,6 @@
 # 开发路线与阶段验收
 
-SimpleOS 已完成全部 **6 个课程核心与进阶阶段** 以及 **高端拓展（Limine Framebuffer GUI 图形桌面 + 标准 POSIX/Linux 交互控制台 + 开机自检 POST）**，并通过全部 `make -j8 test` 自动化自检（共 16 项 QEMU 镜像自检与 1 项宿主机控制台测试）。 [构建、运行与验证](../guides/getting-started.md) · [GUI 与标准控制台](../architecture/gui-shell.md)
+SimpleOS 已完成全部 **6 个课程核心与进阶阶段** 以及 **高端拓展（全自研两阶段 x86_64 Bootloader + VBE 32bpp GUI 图形桌面 + PS/2 键鼠 + 标准 POSIX/Linux 交互控制台 + 开机自检 POST）**，并通过全部 `make -j8 test` 自动化自检（共 16 项 QEMU 镜像自检与 1 项宿主机控制台测试）。 [自研 Bootloader](../architecture/bootloader.md) · [构建、运行与验证](../guides/getting-started.md) · [GUI 与标准控制台](../architecture/gui-shell.md)
 
 ## 课程评分对照
 
@@ -8,13 +8,13 @@ SimpleOS 已完成全部 **6 个课程核心与进阶阶段** 以及 **高端拓
 
 | 评分层级 | 课程要求要点 | 当前完成度 | 已有实现与进阶亮点 | 验收命令 |
 | --- | --- | --- | --- | --- |
-| 1. 环境搭建与最小内核 | WSL2 Ubuntu + GCC/Make/QEMU，最小内核启动与输出 | 已完成 | Limine BIOS 启动、COM1 串口驱动、`kprintf`/`kprintf_log` 格式化与 ANSI 分级日志、无 `DEBUG` 冗余的开机自检（POST）。 | `make test-boot`、`console_test` |
+| 1. 环境搭建与最小内核 | WSL2 Ubuntu + GCC/Make/QEMU，最小内核启动与输出 | 已完成 | 全自研两阶段 BIOS Bootloader（512B MBR + Stage 2 E820/VBE/ELF64/4 级分页）、COM1 串口驱动、`kprintf`/`kprintf_log` 格式化与 ANSI 分级日志、无 `DEBUG` 冗余的开机自检（POST）。 | `make test-boot`、`console_test` |
 | 2. 引导、中断与系统调用 | 封装中断、`Printf()`、CPU 切换，以及内核外程序调用 System Call | 已完成 | GDT/TSS（动态 `RSP0` + `#DF` `IST1`）、IDT 0–31 异常 + 32–47 硬件 IRQ、8259A PIC + 8254 PIT + PS/2 键盘 IRQ 1 + PS/2 鼠标 IRQ 12、Ring 3 切换、`switch_to`、`int 0x80`（7 个系统调用）与全部用户态致命异常隔离退出。 | `make test-ud/gp/pf/de/ss/df/ring3/syscall/timer` |
 | 3. 内存管理 | 区分内核与用户空间并将用户程序拷贝至用户空间运行（基线仅要求可变分区） | 已完成（含分页进阶） | 物理页帧位图分配器（含连续页与统计）、内核堆（拆分/双向合并/空段归还）、独立 4/5 级硬件分页（高半区共享 + NX + 失败回滚）、`AddressSpace` 区间与固定段映射。 | `make test-frames`、`make test-syscall` |
 | 4. 调度算法 | 建立多个独立用户程序并提供调度 | 已完成（含 MLFQ 进阶） | `Process` PCB 与 16 KiB 独立内核栈、`switch_to` 汇编切换、协作式 `sys_yield`、PIT 抢占式时间片轮转（RR）、3 级 MLFQ（含防作弊记账与防饥饿 Priority Boost）与阻塞/唤醒队列。 | `make test-sched-coop`、`make test-sched-preempt` |
 | 5. 同步与互斥 | 仿真 P-V 操作，解决银行账户存取款并发锁问题 | 已完成（含计数信号量与互斥锁进阶） | `SpinLock`（原子+保存/恢复 `IF`）、阻塞式 `Semaphore`（FIFO 直接移交防饥饿 P/V）、带所有权校验的 `Mutex`，以及无锁银行竞态 vs P/V 银行存取款、`Mutex` 转账守恒与生产者-消费者流水队列仿真。 | `make test-sync` |
 | 6. 文件系统与 ELF64 | 选取文件显示头信息与内部组织结构（FAT32、ELF） | 已完成（含 ATA 读写与 ELF 装载进阶） | ATA PIO 主盘读写驱动、标准 FAT32 树形文件系统（BPB 头、目录树、多簇 FAT 链、文件/目录创建、编辑写入与删除）、ELF64 文件头/程序头展示与 W^X `PT_LOAD` 装载并发执行。 | `make test-fs`、`make test-gui` |
-| 拓展（高端加分，6 分） | GUI、安全、SMP/网络、分布式等拓展能力 | 已完成 | Limine 32 位线性帧缓冲 **白色双栏桌面（左侧 FAT32 文件管理器 + 右侧仿浏览器多标签工作区且 `* Shell` 固定不可关闭）**，配备 **PS/2 鼠标 IRQ 12 驱动与无残影软件光标**、可点击按钮/标签/双击打开文件及 20 条标准 POSIX/Linux 命令。 | `make test-gui`、`make run-gui`、`make run` |
+| 拓展（高端加分，6 分） | GUI、安全、SMP/网络、分布式等拓展能力 | 已完成 | 全自研 BIOS Bootloader（无外部依赖）+ VBE 32 位线性帧缓冲 **白色双栏桌面（左侧 FAT32 文件管理器 + 右侧仿浏览器多标签工作区，含固定不可关闭的 `* Shell` 与 `* Debug` 实时调试页）**，配备 **PS/2 鼠标 IRQ 12 驱动与无残影软件光标**、可点击按钮/标签/双击打开文件及 20 条标准 POSIX/Linux 命令。 | `make test-gui`、`make run-gui`、`make run` |
 
 ## 后续可选扩展
 

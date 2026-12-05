@@ -33,7 +33,7 @@ FAT32 呈现“**外树内链**”两层结构：对外是以 `root_cluster`（�
 
 `loader` 模块解析静态链接的 x86_64 `ET_EXEC` 可执行文件，并将各可装载段映射至目标进程地址空间。 [ELF64 实现](../../src/loader/elf.cpp)
 
-- **头校验与结构打印（`inspect_elf()` / `dump_elf_info()`）**：校验 `0x7f 'E' 'L' 'F'` 魔数、64 位小端、`ET_EXEC`、`EM_X86_64` 与程序头表边界，输出入口地址 `e_entry` 及每个 `PT_LOAD` 段的 `vaddr`、`offset`、`filesz`、`memsz` 与 `R/W/X` 权限。
+- **头校验与结构打印（`inspect_elf()` / `inspect_elf_header()` / `dump_elf_info()`）**：校验 `0x7f 'E' 'L' 'F'` 魔数、64 位小端、`ET_EXEC`、`EM_X86_64` 与程序头表边界，输出入口地址 `e_entry` 及每个 `PT_LOAD` 段的 `vaddr`、`offset`、`filesz`、`memsz` 与 `R/W/X` 权限；其中 `inspect_elf_header()` 支持仅读入文件头部缓冲区并结合 FAT32 文件总长完成段越界校验，供 GUI `.ELF` 标签页零堆分配预览。
 - **按段映射与回滚（`load_elf()`）**：
   - 遵循 **W^X** 原则，拒绝同时可写且可执行的段；可写段映射为 `read_write`（启用 NX），代码段映射为 `read_execute`；
   - 通过 `AddressSpace::map_fixed()` 在 `p_vaddr` 对应的页对齐区间建立固定映射，将 `p_filesz` 字节经物理直接映射逐页拷入；由于新页已由页表层清零，`p_memsz > p_filesz` 的 `.bss` 尾段自动保持全 0；

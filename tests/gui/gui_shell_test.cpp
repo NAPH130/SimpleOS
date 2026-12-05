@@ -1,6 +1,6 @@
 #include "../trap/test_boot.hpp"
 #include <arch/x86_64/cpu.hpp>
-#include <boot/limine.hpp>
+#include <boot/boot.hpp>
 #include <drivers/ata.hpp>
 #include <drivers/keyboard.hpp>
 #include <drivers/mouse.hpp>
@@ -10,6 +10,7 @@
 #include <fs/vfs.hpp>
 #include <gui/desktop.hpp>
 #include <kernel/shell.hpp>
+#include <loader/elf.hpp>
 #include <mm/memory.hpp>
 #include <task/scheduler.hpp>
 
@@ -93,9 +94,9 @@ void verify_gui_mouse_ops() {
                       "Clicking +File did not create /M.TXT.");
 
     click_control(gui::desktop::Control::fm_open, "File manager Open button missing.");
-    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 1
+    require_trap_test(gui::desktop::tab_count() == 3 && gui::desktop::active_tab_index() == 2
                       && gui::desktop::current_focus() == gui::desktop::Focus::file_tab,
-                      "Clicking Open did not open /M.TXT in tab 1.");
+                      "Clicking Open did not open /M.TXT in tab 2.");
 
     // 3. 点击文件标签页 [Edit] 输入内容并点击 [Save] 按钮持久化到 FAT32。
     click_control(gui::desktop::Control::tab_edit, "File tab Edit button missing.");
@@ -109,24 +110,36 @@ void verify_gui_mouse_ops() {
                       && bytes_equal(buf, expected, got),
                       "Clicking Save did not persist content to FAT32.");
 
-    // 4. 点击标签栏中的固定 * Shell 标签切回 Shell（验证无关闭按钮且不可关闭），再直接点击非活动标签 1 的 x 关闭。
+    // 4. 验证固定 * Shell (Tab 0) 与 * Debug (Tab 1) 均无关闭按钮且不可关闭，再直接点击非活动标签 2 的 x 关闭。
     int32_t tx = 0;
     int32_t ty = 0;
-    require_trap_test(gui::desktop::tab_center(0, tx, ty), "Shell tab rect missing.");
-    require_trap_test(!gui::desktop::tab_close_center(0, tx, ty),
-                      "Pinned Shell tab should not expose a close button.");
+    require_trap_test(!gui::desktop::tab_close_center(0, tx, ty)
+                      && !gui::desktop::tab_close_center(1, tx, ty),
+                      "Pinned Shell/Debug tabs should not expose a close button.");
+    require_trap_test(gui::desktop::tab_center(1, tx, ty), "Debug tab rect missing.");
+    click_at(tx, ty);
+    require_trap_test(gui::desktop::active_tab_index() == 1
+                      && gui::desktop::current_focus() == gui::desktop::Focus::debug_tab
+                      && !gui::desktop::close_active_tab(),
+                      "Pinned Debug tab should stay active and unclosable.");
+    require_trap_test(gui::desktop::debug_log_count() > 0,
+                      "GUI Debug console did not capture runtime debug events.");
+    click_control(gui::desktop::Control::debug_clear, "Debug tab Clear button missing.");
+    require_trap_test(gui::desktop::debug_log_count() == 0,
+                      "Clicking Debug Clear button did not clear debug log buffer.");
+
     require_trap_test(gui::desktop::tab_center(0, tx, ty), "Shell tab rect missing.");
     click_at(tx, ty);
     require_trap_test(gui::desktop::active_tab_index() == 0
                       && gui::desktop::current_focus() == gui::desktop::Focus::shell,
                       "Clicking Shell tab did not activate Shell.");
 
-    require_trap_test(gui::desktop::tab_close_center(1, tx, ty), "File tab close 'x' rect missing.");
+    require_trap_test(gui::desktop::tab_close_center(2, tx, ty), "File tab close 'x' rect missing.");
     click_at(tx, ty);
-    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0,
-                      "Clicking 'x' on tab 1 did not close file tab.");
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 0,
+                      "Clicking 'x' on tab 2 did not close file tab.");
 
-    // 5. 在左侧文件列表中定位 /M.TXT，双击打开为标签 1，再点击标签页 [Close] 关闭。
+    // 5. 在左侧文件列表中定位 /M.TXT，双击打开为标签 2，再点击标签页 [Close] 关闭。
     fs::fat32::EntryInfo entries[32]{};
     size_t entry_count = 0;
     require_trap_test(fs::fat32::list_entries("/", entries, 32, entry_count),
@@ -142,10 +155,10 @@ void verify_gui_mouse_ops() {
                       "Cannot locate /M.TXT row in file manager.");
     click_at(tx, ty);
     click_at(tx, ty);
-    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 1,
+    require_trap_test(gui::desktop::tab_count() == 3 && gui::desktop::active_tab_index() == 2,
                       "Double-clicking /M.TXT row did not open file tab.");
     click_control(gui::desktop::Control::tab_close, "File tab Close button missing.");
-    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0,
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 0,
                       "Clicking file tab Close button did not close tab.");
 
     // 6. 单击选中 /M.TXT，点击 [Del] 再点击 [Yes] 确认删除。
@@ -162,8 +175,8 @@ void verify_gui_mouse_ops() {
 
 void verify_gui_file_manager_ops() {
     require_trap_test(kernel::shell::change_dir("/"), "Cannot reset cwd to root.");
-    // 初始仅存在固定不可关闭的 Shell 标签页（索引 0）。
-    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0
+    // 初始存在两个永久固定不可关闭标签：Tab 0 (* Shell) 与 Tab 1 (* Debug)。
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 0
                       && !gui::desktop::close_active_tab(),
                       "Pinned Shell tab should not be closable.");
 
@@ -177,9 +190,9 @@ void verify_gui_file_manager_ops() {
     require_trap_test(fs::fat32::lookup("/GUI.TXT", info) && !info.is_directory && info.file_size == 0,
                       "GUI file manager did not create /GUI.TXT on FAT32.");
 
-    // 2. 按 Enter 在仿浏览器顶部标签栏中打开 /GUI.TXT，并切入该文件窗口标签。
+    // 2. 按 Enter 在仿浏览器顶部标签栏中打开 /GUI.TXT（Tab 2），并切入该文件窗口标签。
     gui::desktop::handle_gui_key('\n');
-    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 1
+    require_trap_test(gui::desktop::tab_count() == 3 && gui::desktop::active_tab_index() == 2
                       && gui::desktop::current_focus() == gui::desktop::Focus::file_tab,
                       "Enter did not open /GUI.TXT in a new browser-style tab.");
 
@@ -193,13 +206,16 @@ void verify_gui_file_manager_ops() {
                       && bytes_equal(buf, expected, got),
                       "GUI file tab editor did not persist content to FAT32.");
 
-    // 4. 验证标签页切换（切回 Shell 再切回 /GUI.TXT）及按 W 关闭文件标签页。
+    // 4. 验证标签页切换（切到固定 Debug 标签 Tab 1 再切回 /GUI.TXT Tab 2）及按 W 关闭文件标签页。
     gui::desktop::switch_tab_prev();
-    require_trap_test(gui::desktop::active_tab_index() == 0, "Cannot switch to pinned Shell tab.");
+    require_trap_test(gui::desktop::active_tab_index() == 1
+                      && gui::desktop::current_focus() == gui::desktop::Focus::debug_tab
+                      && !gui::desktop::close_active_tab(),
+                      "Cannot switch to unclosable pinned Debug tab.");
     gui::desktop::switch_tab_next();
-    require_trap_test(gui::desktop::active_tab_index() == 1, "Cannot switch back to file tab.");
+    require_trap_test(gui::desktop::active_tab_index() == 2, "Cannot switch back to file tab.");
     gui::desktop::handle_gui_key('w');
-    require_trap_test(gui::desktop::tab_count() == 1 && gui::desktop::active_tab_index() == 0
+    require_trap_test(gui::desktop::tab_count() == 2 && gui::desktop::active_tab_index() == 0
                       && !gui::desktop::close_active_tab(),
                       "Closing file tab did not return to unclosable Shell tab.");
 
@@ -222,6 +238,21 @@ void verify_gui_file_manager_ops() {
                       "Deleted GUI test entries still exist.");
 
     gui::desktop::set_focus(gui::desktop::Focus::shell);
+
+    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 HELLO.ELF / WORKER.ELF。
+    const char* elf_paths[] = {"/BIN/HELLO.ELF", "/BIN/WORKER.ELF"};
+    for (const char* path : elf_paths) {
+        fs::fat32::EntryInfo elf_entry{};
+        uint8_t hdr[1024]{};
+        size_t got = 0;
+        loader::ElfInfo parsed{};
+        require_trap_test(fs::fat32::lookup(path, elf_entry)
+                              && fs::read_file(path, 0, hdr, sizeof(hdr), got)
+                              && loader::inspect_elf_header(hdr, got, elf_entry.file_size, parsed)
+                              && parsed.entry == 0x400000u && parsed.load_segment_count == 2,
+                          "GUI ELF64 header inspection failed for FAT32 binary.");
+    }
+
     kprintf_log(LogLevel::INFO, "GUI file manager create, edit, open, and delete passed.\n");
 }
 

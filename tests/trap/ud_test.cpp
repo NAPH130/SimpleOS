@@ -1,6 +1,6 @@
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/trap.hpp>
-#include <boot/limine.hpp>
+#include <boot/boot.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/console.hpp>
 
@@ -19,8 +19,8 @@ asm(
 
 extern "C" [[noreturn]] void kernel_main() {
     serial::init();
-    if (!boot::limine_base_revision_supported()) {
-        kprintf_log(LogLevel::ERROR, "Unsupported Limine base revision.\n");
+    if (!boot::boot_protocol_valid()) {
+        kprintf_log(LogLevel::ERROR, "Invalid SimpleOS BootInfo handoff.\n");
         x86_64::halt();
     }
 
