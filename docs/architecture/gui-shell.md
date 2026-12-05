@@ -55,7 +55,7 @@ SimpleOS 在自研 Bootloader 通过 BIOS VBE 初始化的 32 位线性帧缓冲
 | `cat <file>` | 读取并打印文件内容 | `fs::read_file()` |
 | `stat <path>` / `df` | 显示目录项与 FAT 簇链 / 卷头 BPB 信息 | `fs::fat32` |
 | `readelf <file>` | 解析并展示 ELF64 文件头与 `PT_LOAD` 表 | `loader::dump_elf_info()` |
-| `exec <file>`（或直接输入 `.ELF` 路径） | 从 FAT32 装载 ELF64 至独立页表，以 Ring 3 运行 | `loader::load_elf()` + `task` |
+| `exec [--rr\|--mlfq] <f1> [f2 ...]`（或直接输入 `.ELF` 路径） | 从 FAT32 装载 1~4 个 ELF64 至各自独立页表，以 Ring 3 在 MLFQ/RR 下并发运行并输出调度统计 | `loader::load_elf()` + `task` |
 | `poweroff` / `shutdown` / `halt` | ACPI S5 关机退出 QEMU / 停机挂起 CPU | `x86_64::poweroff()` |
 
 ## 运行与验证

@@ -158,7 +158,7 @@ void cmd_help() {
     kprintf("  cat <file>           Print file contents\n");
     kprintf("  stat <path> / df     Show FAT32 entry/clusters or BPB\n");
     kprintf("  readelf <file>       Display ELF64 header and PT_LOAD\n");
-    kprintf("  exec <file>          Load and run ELF64 in Ring 3\n");
+    kprintf("  exec [--rr|--mlfq] <f1> [f2 ...]  Run 1..4 ELF64 concurrently in Ring 3\n");
     kprintf("  poweroff / shutdown  Power off VM (ACPI S5)\n");
     kprintf("  halt                 Halt CPU  (GUI: press Tab for Files)\n");
 }
@@ -500,35 +500,28 @@ bool change_dir(const char* path) {
     return true;
 }
 
-void run_elf(const char* arg) {
-    if (arg == nullptr) {
-        kprintf("exec: missing ELF executable path\n");
-        return;
-    }
-    if (!fs::fat32::is_mounted()) {
-        kprintf("exec: no filesystem mounted\n");
-        return;
-    }
-    char target[max_path_len]{};
+constexpr size_t max_concurrent_exec = 4;
+
+task::Process* load_elf_process(const char* arg, char (&target)[max_path_len]) {
     if (!resolve_path(arg, target)) {
-        kprintf("exec: invalid path\n");
-        return;
+        kprintf("exec: invalid path: %s\n", arg);
+        return nullptr;
     }
     size_t size = 0;
     if (!fs::file_size(target, size) || size == 0) {
         kprintf("exec: %s: no such file\n", target);
-        return;
+        return nullptr;
     }
     void* image = mm::kmalloc(size);
     if (image == nullptr) {
         kprintf("exec: out of kernel heap memory\n");
-        return;
+        return nullptr;
     }
     size_t got = 0;
     if (!fs::read_file(target, 0, image, size, got) || got != size) {
         mm::kfree(image);
         kprintf("exec: failed to read %s\n", target);
-        return;
+        return nullptr;
     }
 
     auto space = mm::AddressSpace::create_user(user_arena_begin, user_arena_end);
@@ -541,41 +534,116 @@ void run_elf(const char* arg) {
     mm::kfree(image);
     if (!loaded) {
         kprintf("exec: %s: invalid ELF64 or out of memory\n", target);
-        return;
+        return nullptr;
     }
 
     task::Process* proc = task::create_user_process(
         target, static_cast<mm::AddressSpace&&>(space), entry,
         stack_page + x86_64::paging::page_size - sizeof(uint64_t));
     if (proc == nullptr) {
-        kprintf("exec: cannot create process\n");
+        kprintf("exec: cannot create process for %s\n", target);
+        return nullptr;
+    }
+    return proc;
+}
+
+void run_elf_batch(task::Policy policy, int count, const char* const paths[], bool show_table) {
+    if (count <= 0) {
+        kprintf("exec: missing ELF executable path\n");
         return;
     }
-    const uint32_t pid = proc->pid;
-    const uintptr_t cr3_root = proc->address_space.page_table_root();
-    gui::desktop::debug_log("Process spawn: pid=%u path=%s cr3=%p",
-                            static_cast<unsigned>(pid), target, reinterpret_cast<void*>(cr3_root));
+    if (!fs::fat32::is_mounted()) {
+        kprintf("exec: no filesystem mounted\n");
+        return;
+    }
+    if (static_cast<size_t>(count) > max_concurrent_exec) {
+        kprintf("exec: at most %u concurrent ELF processes supported\n",
+                static_cast<unsigned>(max_concurrent_exec));
+        return;
+    }
+
+    char targets[max_concurrent_exec][max_path_len]{};
+    task::Process* procs[max_concurrent_exec]{};
+    uint32_t pids[max_concurrent_exec]{};
+    uintptr_t cr3s[max_concurrent_exec]{};
+
+    for (int i = 0; i < count; ++i) {
+        procs[i] = load_elf_process(paths[i], targets[i]);
+        if (procs[i] == nullptr) {
+            for (int j = 0; j < i; ++j) {
+                (void)task::destroy_process(procs[j]);
+            }
+            return;
+        }
+        pids[i] = procs[i]->pid;
+        cr3s[i] = procs[i]->address_space.page_table_root();
+        gui::desktop::debug_log("Process spawn: pid=%u path=%s cr3=%p",
+                                static_cast<unsigned>(pids[i]), targets[i],
+                                reinterpret_cast<void*>(cr3s[i]));
+    }
+
+    if (show_table) {
+        kprintf("[exec: launching %d process(es) under %s]\n",
+                count, policy == task::Policy::round_robin ? "RR" : "MLFQ");
+        for (int i = 0; i < count; ++i) {
+            kprintf("  spawn pid=%u  %s  cr3=%p\n",
+                    static_cast<unsigned>(pids[i]), targets[i],
+                    reinterpret_cast<void*>(cr3s[i]));
+        }
+    }
 
     const bool had_irqs = x86_64::interrupts_enabled();
     x86_64::disable_interrupts();
     task::SchedulerConfig cfg{};
-    cfg.policy = task::Policy::mlfq;
+    cfg.policy = policy;
     task::initialize_scheduler(cfg);
-    task::enqueue_ready(*proc);
+    for (int i = 0; i < count; ++i) {
+        task::enqueue_ready(*procs[i]);
+    }
     task::run_scheduler();
     if (had_irqs) {
         x86_64::enable_interrupts();
     }
 
-    const int status = proc->exit_status;
     const auto sched = task::scheduler_stats();
-    (void)task::destroy_process(proc);
-    gui::desktop::debug_log("Process exit: pid=%u status=%d switches=%u preempts=%u",
-                            static_cast<unsigned>(pid), status,
-                            static_cast<unsigned>(sched.context_switches),
-                            static_cast<unsigned>(sched.preemptions));
-    kprintf("[process exited with status %d]\n", status);
+    if (show_table) {
+        kprintf("[sched summary: policy=%s switches=%u preempts=%u boosts=%u]\n",
+                policy == task::Policy::round_robin ? "RR" : "MLFQ",
+                static_cast<unsigned>(sched.context_switches),
+                static_cast<unsigned>(sched.preemptions),
+                static_cast<unsigned>(sched.boost_count));
+    }
+
+    for (int i = 0; i < count; ++i) {
+        const int status = procs[i]->exit_status;
+        const uint64_t ticks = procs[i]->total_ticks;
+        const uint64_t scheds = procs[i]->schedule_count;
+        const uint32_t demotes = procs[i]->demotion_count;
+        (void)task::destroy_process(procs[i]);
+
+        gui::desktop::debug_log("Process exit: pid=%u status=%d switches=%u preempts=%u",
+                                static_cast<unsigned>(pids[i]), status,
+                                static_cast<unsigned>(sched.context_switches),
+                                static_cast<unsigned>(sched.preemptions));
+        if (show_table) {
+            kprintf("  pid=%u  %s  exit=%d  ticks=%u  sched=%u  demotes=%u\n",
+                    static_cast<unsigned>(pids[i]), targets[i], status,
+                    static_cast<unsigned>(ticks), static_cast<unsigned>(scheds),
+                    static_cast<unsigned>(demotes));
+        } else {
+            kprintf("[process exited with status %d]\n", status);
+        }
+    }
     reset_line_pending = true;
+}
+
+void run_elf(const char* arg) {
+    if (arg == nullptr) {
+        kprintf("exec: missing ELF executable path\n");
+        return;
+    }
+    const char* single[1] = {arg};
+    run_elf_batch(task::Policy::mlfq, 1, single, false);
 }
 
 bool execute_line(const char* line) {
@@ -654,7 +722,21 @@ bool execute_line(const char* line) {
     } else if (str_eq(cmd, "readelf")) {
         cmd_readelf(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "exec")) {
-        run_elf(argc >= 2 ? argv[1] : nullptr);
+        task::Policy policy = task::Policy::mlfq;
+        bool explicit_policy = false;
+        int start = 1;
+        if (argc >= 2 && str_eq(argv[1], "--rr")) {
+            policy = task::Policy::round_robin;
+            explicit_policy = true;
+            start = 2;
+        } else if (argc >= 2 && str_eq(argv[1], "--mlfq")) {
+            policy = task::Policy::mlfq;
+            explicit_policy = true;
+            start = 2;
+        }
+        const int count = argc - start;
+        const bool show_table = explicit_policy || (count > 1);
+        run_elf_batch(policy, count, count > 0 ? &argv[start] : nullptr, show_table);
     } else if (str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown")) {
         kprintf_log(LogLevel::INFO, "Powering off SimpleOS...\n");
         x86_64::poweroff();

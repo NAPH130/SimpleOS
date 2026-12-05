@@ -197,6 +197,9 @@ if [ "$scenario" != boot ]; then
                 "ELF64 /BIN/HELLO.ELF:" \
                 "ELF hello from FAT32" \
                 "\[process exited with status 77\]" \
+                "PASS: 6 pages R/W ok" \
+                "\[exec: launching 2 process(es) under MLFQ\]" \
+                "\[sched summary: policy=MLFQ" \
                 "Scheduler policy :" \
                 "GUI file manager create, edit, open, and delete passed." \
                 "PS/2 mouse cursor and GUI click interactions passed." \

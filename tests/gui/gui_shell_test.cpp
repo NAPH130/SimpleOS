@@ -239,8 +239,11 @@ void verify_gui_file_manager_ops() {
 
     gui::desktop::set_focus(gui::desktop::Focus::shell);
 
-    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 HELLO.ELF / WORKER.ELF。
-    const char* elf_paths[] = {"/BIN/HELLO.ELF", "/BIN/WORKER.ELF"};
+    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 6 个 ELF64 程序。
+    const char* elf_paths[] = {
+        "/BIN/HELLO.ELF",   "/BIN/WORKER.ELF", "/BIN/MEMTEST.ELF",
+        "/BIN/FAULT.ELF",   "/BIN/CPUHOG.ELF", "/BIN/YIELD.ELF",
+    };
     for (const char* path : elf_paths) {
         fs::fat32::EntryInfo elf_entry{};
         uint8_t hdr[1024]{};
@@ -249,7 +252,7 @@ void verify_gui_file_manager_ops() {
         require_trap_test(fs::fat32::lookup(path, elf_entry)
                               && fs::read_file(path, 0, hdr, sizeof(hdr), got)
                               && loader::inspect_elf_header(hdr, got, elf_entry.file_size, parsed)
-                              && parsed.entry == 0x400000u && parsed.load_segment_count == 2,
+                              && parsed.entry == 0x400000u && parsed.load_segment_count >= 1,
                           "GUI ELF64 header inspection failed for FAT32 binary.");
     }
 
@@ -299,6 +302,8 @@ extern "C" [[noreturn]] void kernel_main() {
         "stat HELLO.ELF",
         "readelf HELLO.ELF",
         "exec HELLO.ELF",
+        "exec MEMTEST.ELF",
+        "exec --mlfq CPUHOG.ELF YIELD.ELF",
         "ps",
         "uptime",
     };

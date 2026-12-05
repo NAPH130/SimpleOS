@@ -53,8 +53,9 @@ FS_TEST_OBJECT := $(BUILD)/tests/fs/fs_elf_test.o
 FS_TEST_ELF := $(BUILD)/tests/fs-elf.elf
 FS_TEST_IMG := $(BUILD)/tests/fs-elf.img
 FS_FAT32_IMG := $(BUILD)/tests/fat32.img
-FS_USER_ELFS := $(BUILD)/tests/fs/hello.elf $(BUILD)/tests/fs/worker.elf
-FS_USER_OBJECTS := $(BUILD)/tests/fs/elf_hello.o $(BUILD)/tests/fs/elf_worker.o
+FS_USER_NAMES := hello worker memtest fault cpuhog yield
+FS_USER_ELFS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/%.elf)
+FS_USER_OBJECTS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/elf_%.o)
 GUI_TEST_OBJECT := $(BUILD)/tests/gui/gui_shell_test.o
 GUI_TEST_ELF := $(BUILD)/tests/gui-shell.elf
 GUI_TEST_IMG := $(BUILD)/tests/gui-shell.img
@@ -121,7 +122,7 @@ $(BUILD)/tests/fs/%.elf: $(BUILD)/tests/fs/elf_%.o $(BUILD)/user/syscall.o tests
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T tests/fs/elf_user.ld $(filter %.o,$^) -o $@
 
 $(FS_FAT32_IMG): scripts/make-fat32.py $(FS_USER_ELFS)
-	python3 scripts/make-fat32.py $@ $(BUILD)/tests/fs/hello.elf $(BUILD)/tests/fs/worker.elf
+	python3 scripts/make-fat32.py $@ $(FS_USER_ELFS)
 
 $(BUILD)/tests/trap/syscall_user.bin: $(SYSCALL_USER_OBJECTS) tests/trap/syscall_user.ld Makefile
 	$(LD) -nostdlib --oformat=binary -T tests/trap/syscall_user.ld $(filter %.o,$^) -o $@

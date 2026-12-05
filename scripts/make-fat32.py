@@ -159,13 +159,15 @@ class Fat32Builder:
 
 
 def main() -> None:
-    if len(sys.argv) != 4:
-        print(f"Usage: {sys.argv[0]} <output.img> <hello.elf> <worker.elf>", file=sys.stderr)
+    if len(sys.argv) < 3:
+        print(f"Usage: {sys.argv[0]} <output.img> <elf1> [elf2 ...]", file=sys.stderr)
         sys.exit(2)
 
     out_path = pathlib.Path(sys.argv[1])
-    hello_bytes = pathlib.Path(sys.argv[2]).read_bytes()
-    worker_bytes = pathlib.Path(sys.argv[3]).read_bytes()
+    elf_inputs = [pathlib.Path(arg) for arg in sys.argv[2:]]
+    if len(elf_inputs) > 14:
+        print("Too many ELF files for single-cluster /BIN directory (max 14).", file=sys.stderr)
+        sys.exit(2)
 
     readme_text = (
         "SimpleOS FAT32 root README.\n"
@@ -182,8 +184,17 @@ def main() -> None:
 
     readme_cluster = builder.alloc_chain(readme_text)
     note_cluster = builder.alloc_chain(note_text)
-    hello_cluster = builder.alloc_chain(hello_bytes)
-    worker_cluster = builder.alloc_chain(worker_bytes)
+
+    bin_entries = [
+        make_dir_entry(".", ATTR_DIRECTORY, bin_cluster, 0),
+        make_dir_entry("..", ATTR_DIRECTORY, 0, 0),
+    ]
+    for elf_path in elf_inputs:
+        elf_bytes = elf_path.read_bytes()
+        elf_cluster = builder.alloc_chain(elf_bytes)
+        bin_entries.append(
+            make_dir_entry(elf_path.name.upper(), ATTR_ARCHIVE, elf_cluster, len(elf_bytes))
+        )
 
     builder.write_dir(
         root_cluster,
@@ -201,15 +212,7 @@ def main() -> None:
             make_dir_entry("NOTE.TXT", ATTR_ARCHIVE, note_cluster, len(note_text)),
         ],
     )
-    builder.write_dir(
-        bin_cluster,
-        [
-            make_dir_entry(".", ATTR_DIRECTORY, bin_cluster, 0),
-            make_dir_entry("..", ATTR_DIRECTORY, 0, 0),
-            make_dir_entry("HELLO.ELF", ATTR_ARCHIVE, hello_cluster, len(hello_bytes)),
-            make_dir_entry("WORKER.ELF", ATTR_ARCHIVE, worker_cluster, len(worker_bytes)),
-        ],
-    )
+    builder.write_dir(bin_cluster, bin_entries)
 
     builder.write_image(out_path)
 
