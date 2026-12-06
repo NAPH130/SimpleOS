@@ -27,6 +27,7 @@ uint8_t cycle = 0;
 MouseEvent queue[queue_capacity]{};
 volatile size_t read_idx = 0;
 volatile size_t write_idx = 0;
+volatile uint64_t irq_total = 0;
 
 bool wait_input_empty() {
     for (uint32_t i = 0; i < poll_limit; ++i) {
@@ -157,6 +158,7 @@ void on_irq() {
         return; // 非辅助设备数据（bit 5=1 且 bit 0=1 才属于鼠标）。
     }
     const uint8_t byte = x86_64::in8(data_port);
+    ++irq_total;
     if (!ready) {
         return;
     }
@@ -198,6 +200,10 @@ void on_irq() {
     prev_right = right;
 
     push_event(ev);
+}
+
+uint64_t irq_count() {
+    return irq_total;
 }
 
 bool try_read_event(MouseEvent& out) {

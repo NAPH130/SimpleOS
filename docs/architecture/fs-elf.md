@@ -41,5 +41,5 @@ FAT32 呈现“**外树内链**”两层结构：对外是以 `root_cluster`（�
 
 ## 镜像生成与 QEMU 验证
 
-- `scripts/make-fat32.py` 在无额外宿主机工具依赖的前提下，生成严格符合 FAT32 规范（数据簇数 `>= 65525`、含主备 BPB、FSInfo 与双 FAT 表）的 `build/tests/fat32.img`，内含多簇文本 `/README.TXT`、嵌套目录 `/DOCS/NOTE.TXT`，以及 6 个独立链接在 `0x400000` 的 ELF64 用户态可执行程序（均分离 `R-X` 代码段与 `RW-` `.data/.bss` 段）：`/BIN/HELLO.ELF`、`/BIN/WORKER.ELF`、`/BIN/MEMTEST.ELF`（多页动态分配与地址复用校验）、`/BIN/FAULT.ELF`（故意访问 `0x1000` 验证 `#PF` 进程故障隔离与页帧回收）、`/BIN/CPUHOG.ELF`（CPU 密集型计算，验证时钟抢占与 MLFQ 降级）与 `/BIN/YIELD.ELF`（协作让权短任务，验证多进程交错调度）。 [镜像生成脚本](../../scripts/make-fat32.py)
+- `scripts/make-fat32.py` 在无额外宿主机工具依赖的前提下，生成严格符合 FAT32 规范（数据簇数 `>= 65525`、含主备 BPB、FSInfo 与双 FAT 表）的 `build/tests/fat32.img`，内含多簇文本 `/README.TXT`、嵌套目录 `/DOCS/NOTE.TXT`，以及 5 个独立链接在 `0x400000` 的 ELF64 用户态可执行程序（均分离 `R-X` 代码段与 `RW-` `.data/.bss` 段）：`/BIN/HELLO.ELF`（基础功能验证）、`/BIN/WORKER.ELF`（轻量协作子任务）、`/BIN/MEMTEST.ELF`（多页动态分配、地址复用与 double-free 校验）、`/BIN/FAULT.ELF`（故意访问 `0x1000` 验证 `#PF` 进程故障隔离与页帧回收）与 `/BIN/LONGRUN.ELF`（约 5 秒长时间运行 + 160 KiB 阶梯内存波动，用于实时观察 MLFQ 抢占、降级、Priority Boost 与任务管理器曲线）。 [镜像生成脚本](../../scripts/make-fat32.py)
 - 运行 `make test-fs`：QEMU 同时挂载光盘镜像和 IDE 主盘 `fat32.img`，验证 ATA 探测、FAT32 卷头/目录树/簇链输出、跨簇与带偏移读取、ELF64 结构解析、两个同虚拟地址（`0x400000`）ELF64 程序在调度器下并发执行（含 `.data` 初值校验、`.bss` 全零校验、`sys_yield` 与 `sys_alloc`/`sys_free`）及物理页帧零泄漏。 [FAT32 与 ELF64 自检](../../tests/fs/fs_elf_test.cpp)

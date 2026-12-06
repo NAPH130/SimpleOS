@@ -29,9 +29,11 @@ enum class Control {
     tab_cancel,
     tab_run,
     tab_close,
+    mon_refresh,
+    mon_clear,
 };
 
-// 初始化白色双栏桌面：左侧 FAT32 文件管理器，右侧仿浏览器多标签页工作区（固定不可关闭的 Shell 标签 + 已打开文件标签）。
+// 初始化白色三栏桌面：左栏 FAT32 文件管理器，中栏仿浏览器多标签工作区（固定 * Shell / * Debug），右栏常驻任务管理器。
 [[nodiscard]] bool init(const boot::FramebufferInfo& fb);
 
 bool is_active();
@@ -73,6 +75,14 @@ void terminal_clear();
 void debug_log(const char* format, ...);
 void debug_clear();
 size_t debug_log_count();
+
+// 右侧常驻任务管理器：记录进程创建、调度运行采样、退出状态及累计调度统计（零堆分配）。
+void task_record_spawn(uint32_t pid, const char* path, uintptr_t cr3);
+void task_record_tick(uint32_t pid, uint64_t ticks, uint64_t scheds, uint32_t demotes);
+void task_record_exit(uint32_t pid, int status, uint64_t ticks, uint64_t scheds, uint32_t demotes);
+void task_record_scheduler_batch(uint64_t switches, uint64_t preemptions, uint64_t boosts);
+void task_manager_clear();
+size_t task_manager_count();
 
 // 同步当前工作目录并刷新左侧文件列表与已打开的文件标签页。
 void set_terminal_cwd(const char* cwd);

@@ -2,6 +2,7 @@
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/gdt.hpp>
 #include <arch/x86_64/paging.hpp>
+#include <gui/desktop.hpp>
 #include <kernel/console.hpp>
 #include <task/process.hpp>
 #include <task/scheduler.hpp>
@@ -167,6 +168,71 @@ void enqueue_ready(Process& process) {
     }
 }
 
+bool step_scheduler() {
+    if (scheduler_running) {
+        return false;
+    }
+
+    const bool had_interrupts = x86_64::interrupts_enabled();
+    x86_64::disable_interrupts();
+
+    Process* next = pick_next_ready();
+    if (next == nullptr) {
+        if (had_interrupts) {
+            x86_64::enable_interrupts();
+        }
+        return false;
+    }
+
+    const uintptr_t kernel_cr3 = x86_64::paging::read_cr3();
+    const uintptr_t default_rsp0 = x86_64::default_ring0_stack_top();
+    scheduler_running = true;
+
+    active_process = next;
+    next->state = ProcessState::running;
+    ++next->schedule_count;
+    ++stats.context_switches;
+
+    // 切入任务前先更新 TSS.RSP0 与页表根，确保该任务在 Ring 3 陷入时使用自己的内核栈。
+    x86_64::set_ring0_stack(next->kernel_stack_top);
+    const uintptr_t target_cr3 = next->address_space.owns_page_table()
+        ? next->address_space.page_table_root() : kernel_cr3;
+    if (target_cr3 != kernel_cr3) {
+        x86_64::paging::write_cr3(target_cr3);
+    }
+
+    x86_64::switch_to(&scheduler_context, &next->context);
+
+    // 已回到调度器自己的内核栈且中断关闭。切回内核页表与默认 RSP0 后再做回收或重排。
+    if (x86_64::paging::read_cr3() != kernel_cr3) {
+        x86_64::paging::write_cr3(kernel_cr3);
+    }
+    x86_64::set_ring0_stack(default_rsp0);
+    active_process = nullptr;
+
+    if (gui::desktop::is_active()) {
+        gui::desktop::task_record_tick(next->pid, next->total_ticks,
+                                       next->schedule_count, next->demotion_count);
+    }
+
+    if (next->state == ProcessState::exited) {
+        reclaim_process_resources(*next);
+    } else if (next->state == ProcessState::ready) {
+        push_to_policy_queue(*next);
+    }
+
+    if (boost_pending) {
+        boost_pending = false;
+        boost_all_ready_to_top();
+    }
+
+    scheduler_running = false;
+    if (had_interrupts) {
+        x86_64::enable_interrupts();
+    }
+    return true;
+}
+
 void run_scheduler() {
     if (scheduler_running) {
         return;
@@ -174,47 +240,8 @@ void run_scheduler() {
 
     const bool had_interrupts = x86_64::interrupts_enabled();
     x86_64::disable_interrupts();
-
-    const uintptr_t kernel_cr3 = x86_64::paging::read_cr3();
-    const uintptr_t default_rsp0 = x86_64::default_ring0_stack_top();
-    scheduler_running = true;
-
-    while (Process* next = pick_next_ready()) {
-        active_process = next;
-        next->state = ProcessState::running;
-        ++next->schedule_count;
-        ++stats.context_switches;
-
-        // 切入任务前先更新 TSS.RSP0 与页表根，确保该任务在 Ring 3 陷入时使用自己的内核栈。
-        x86_64::set_ring0_stack(next->kernel_stack_top);
-        const uintptr_t target_cr3 = next->address_space.owns_page_table()
-            ? next->address_space.page_table_root() : kernel_cr3;
-        if (target_cr3 != kernel_cr3) {
-            x86_64::paging::write_cr3(target_cr3);
-        }
-
-        x86_64::switch_to(&scheduler_context, &next->context);
-
-        // 已回到调度器自己的内核栈且中断关闭。切回内核页表与默认 RSP0 后再做回收或重排。
-        if (x86_64::paging::read_cr3() != kernel_cr3) {
-            x86_64::paging::write_cr3(kernel_cr3);
-        }
-        x86_64::set_ring0_stack(default_rsp0);
-        active_process = nullptr;
-
-        if (next->state == ProcessState::exited) {
-            reclaim_process_resources(*next);
-        } else if (next->state == ProcessState::ready) {
-            push_to_policy_queue(*next);
-        }
-
-        if (boost_pending) {
-            boost_pending = false;
-            boost_all_ready_to_top();
-        }
+    while (step_scheduler()) {
     }
-
-    scheduler_running = false;
     if (had_interrupts) {
         x86_64::enable_interrupts();
     }

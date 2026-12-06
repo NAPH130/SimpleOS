@@ -14,7 +14,7 @@ SimpleOS 已完成全部 **6 个课程核心与进阶阶段** 以及 **高端拓
 | 4. 调度算法 | 建立多个独立用户程序并提供调度 | 已完成（含 MLFQ 进阶） | `Process` PCB 与 16 KiB 独立内核栈、`switch_to` 汇编切换、协作式 `sys_yield`、PIT 抢占式时间片轮转（RR）、3 级 MLFQ（含防作弊记账与防饥饿 Priority Boost）与阻塞/唤醒队列。 | `make test-sched-coop`、`make test-sched-preempt` |
 | 5. 同步与互斥 | 仿真 P-V 操作，解决银行账户存取款并发锁问题 | 已完成（含计数信号量与互斥锁进阶） | `SpinLock`（原子+保存/恢复 `IF`）、阻塞式 `Semaphore`（FIFO 直接移交防饥饿 P/V）、带所有权校验的 `Mutex`，以及无锁银行竞态 vs P/V 银行存取款、`Mutex` 转账守恒与生产者-消费者流水队列仿真。 | `make test-sync` |
 | 6. 文件系统与 ELF64 | 选取文件显示头信息与内部组织结构（FAT32、ELF） | 已完成（含 ATA 读写与 ELF 装载进阶） | ATA PIO 主盘读写驱动、标准 FAT32 树形文件系统（BPB 头、目录树、多簇 FAT 链、文件/目录创建、编辑写入与删除）、ELF64 文件头/程序头展示与 W^X `PT_LOAD` 装载并发执行。 | `make test-fs`、`make test-gui` |
-| 拓展（高端加分，6 分） | GUI、安全、SMP/网络、分布式等拓展能力 | 已完成 | 全自研 BIOS Bootloader（无外部依赖）+ VBE 32 位线性帧缓冲 **白色双栏桌面（左侧 FAT32 文件管理器 + 右侧仿浏览器多标签工作区，含固定不可关闭的 `* Shell` 与 `* Debug` 实时调试页）**，配备 **PS/2 鼠标 IRQ 12 驱动与无残影软件光标**、可点击按钮/标签/双击打开文件及 20 条标准 POSIX/Linux 命令。 | `make test-gui`、`make run-gui`、`make run` |
+| 拓展（高端加分，6 分） | GUI、安全、SMP/网络、分布式等拓展能力 | 已完成 | 全自研 BIOS Bootloader（无外部依赖）+ VBE 32 位线性帧缓冲 **白色三栏桌面（左栏 FAT32 文件管理器 + 中栏仿浏览器多标签 `* Shell`/`* Debug` + 右栏常驻 Windows 风格任务管理器，含实时 MLFQ CPU/内存折线图、IRQ 监控、进程状态表与刷新/清空）**，配备 **PS/2 鼠标 IRQ 12 驱动与无残影软件光标**、5 个 FAT32 用户态 ELF64 程序（含 5 秒长运行 `LONGRUN.ELF`）及 20 条标准 POSIX/Linux 命令。 | `make test-gui`、`make run-gui`、`make run` |
 
 ## 后续可选扩展
 

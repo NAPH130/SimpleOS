@@ -23,6 +23,9 @@ int32_t cursor_y();
 // 由 IRQ 12 分发入口调用，组装 3 字节 PS/2 数据包并推入事件队列。
 void on_irq();
 
+// 返回已接收的 PS/2 鼠标 IRQ 次数。
+uint64_t irq_count();
+
 // 非阻塞读取下一条鼠标移动或按键事件。
 bool try_read_event(MouseEvent& out);
 

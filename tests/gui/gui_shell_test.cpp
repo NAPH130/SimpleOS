@@ -169,6 +169,14 @@ void verify_gui_mouse_ops() {
     require_trap_test(!fs::fat32::lookup("/M.TXT", info),
                       "Clicking Del + Yes did not remove /M.TXT from FAT32.");
 
+    // 7. 验证右侧常驻任务管理器通用控件：清空历史、手动刷新。
+    require_trap_test(gui::desktop::task_manager_count() > 0,
+                      "Task Manager did not record earlier ELF processes.");
+    click_control(gui::desktop::Control::mon_clear, "Task Manager Clear button missing.");
+    require_trap_test(gui::desktop::task_manager_count() == 0,
+                      "Clicking Task Manager Clear did not reset process history.");
+    click_control(gui::desktop::Control::mon_refresh, "Task Manager Refresh button missing.");
+
     gui::desktop::set_focus(gui::desktop::Focus::shell);
     kprintf_log(LogLevel::INFO, "PS/2 mouse cursor and GUI click interactions passed.\n");
 }
@@ -239,10 +247,10 @@ void verify_gui_file_manager_ops() {
 
     gui::desktop::set_focus(gui::desktop::Focus::shell);
 
-    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 6 个 ELF64 程序。
+    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 5 个 ELF64 程序。
     const char* elf_paths[] = {
-        "/BIN/HELLO.ELF",   "/BIN/WORKER.ELF", "/BIN/MEMTEST.ELF",
-        "/BIN/FAULT.ELF",   "/BIN/CPUHOG.ELF", "/BIN/YIELD.ELF",
+        "/BIN/HELLO.ELF", "/BIN/WORKER.ELF", "/BIN/MEMTEST.ELF",
+        "/BIN/FAULT.ELF", "/BIN/LONGRUN.ELF",
     };
     for (const char* path : elf_paths) {
         fs::fat32::EntryInfo elf_entry{};
@@ -303,7 +311,7 @@ extern "C" [[noreturn]] void kernel_main() {
         "readelf HELLO.ELF",
         "exec HELLO.ELF",
         "exec MEMTEST.ELF",
-        "exec --mlfq CPUHOG.ELF YIELD.ELF",
+        "exec HELLO.ELF WORKER.ELF",
         "ps",
         "uptime",
     };

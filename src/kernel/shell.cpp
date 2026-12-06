@@ -158,7 +158,7 @@ void cmd_help() {
     kprintf("  cat <file>           Print file contents\n");
     kprintf("  stat <path> / df     Show FAT32 entry/clusters or BPB\n");
     kprintf("  readelf <file>       Display ELF64 header and PT_LOAD\n");
-    kprintf("  exec [--rr|--mlfq] <f1> [f2 ...]  Run 1..4 ELF64 concurrently in Ring 3\n");
+    kprintf("  exec <f1> [f2 ...]   Run 1..4 ELF64 concurrently in Ring 3 (MLFQ)\n");
     kprintf("  poweroff / shutdown  Power off VM (ACPI S5)\n");
     kprintf("  halt                 Halt CPU  (GUI: press Tab for Files)\n");
 }
@@ -501,6 +501,91 @@ bool change_dir(const char* path) {
 }
 
 constexpr size_t max_concurrent_exec = 4;
+constexpr size_t max_active_tasks = 8;
+
+struct ActiveTaskSlot {
+    bool in_use = false;
+    bool reaped = false;
+    bool inline_exit = false;
+    task::Process* proc = nullptr;
+    uint32_t pid = 0;
+    uintptr_t cr3 = 0;
+    int exit_status = 0;
+    uint64_t ticks = 0;
+    uint64_t scheds = 0;
+    uint32_t demotes = 0;
+    char path[max_path_len]{};
+};
+
+ActiveTaskSlot active_tasks[max_active_tasks]{};
+bool exec_loop_running = false;
+
+void pump_gui_events_during_exec() {
+    if (!gui::desktop::is_active()) {
+        return;
+    }
+    drivers::mouse::MouseEvent mouse_ev{};
+    while (drivers::mouse::try_read_event(mouse_ev)) {
+        gui::desktop::handle_mouse_event(mouse_ev);
+    }
+    char ch = 0;
+    while (drivers::keyboard::try_read_char(ch)) {
+        if (ch == '\t') {
+            gui::desktop::toggle_focus();
+            continue;
+        }
+        if (gui::desktop::current_focus() != gui::desktop::Focus::shell) {
+            gui::desktop::handle_gui_key(ch);
+        } else if (ch == drivers::keyboard::key_left) {
+            gui::desktop::switch_tab_prev();
+        } else if (ch == drivers::keyboard::key_right) {
+            gui::desktop::switch_tab_next();
+        }
+    }
+}
+
+void reap_exited_tasks() {
+    const auto sched = task::scheduler_stats();
+    for (size_t i = 0; i < max_active_tasks; ++i) {
+        ActiveTaskSlot& slot = active_tasks[i];
+        if (!slot.in_use || slot.reaped || slot.proc == nullptr) {
+            continue;
+        }
+        if (slot.proc->state != task::ProcessState::exited) {
+            continue;
+        }
+        slot.exit_status = slot.proc->exit_status;
+        slot.ticks = slot.proc->total_ticks;
+        slot.scheds = slot.proc->schedule_count;
+        slot.demotes = slot.proc->demotion_count;
+        (void)task::destroy_process(slot.proc);
+        slot.proc = nullptr;
+        slot.reaped = true;
+
+        gui::desktop::debug_log("Process exit: pid=%u status=%d switches=%u preempts=%u",
+                                static_cast<unsigned>(slot.pid), slot.exit_status,
+                                static_cast<unsigned>(sched.context_switches),
+                                static_cast<unsigned>(sched.preemptions));
+        gui::desktop::task_record_exit(slot.pid, slot.exit_status,
+                                       slot.ticks, slot.scheds, slot.demotes);
+        if (slot.inline_exit) {
+            kprintf("[process pid=%u exited with status %d]\n",
+                    static_cast<unsigned>(slot.pid), slot.exit_status);
+            slot = {};
+        }
+    }
+}
+
+ActiveTaskSlot* alloc_task_slot() {
+    for (size_t i = 0; i < max_active_tasks; ++i) {
+        if (!active_tasks[i].in_use) {
+            active_tasks[i] = {};
+            active_tasks[i].in_use = true;
+            return &active_tasks[i];
+        }
+    }
+    return nullptr;
+}
 
 task::Process* load_elf_process(const char* arg, char (&target)[max_path_len]) {
     if (!resolve_path(arg, target)) {
@@ -547,7 +632,7 @@ task::Process* load_elf_process(const char* arg, char (&target)[max_path_len]) {
     return proc;
 }
 
-void run_elf_batch(task::Policy policy, int count, const char* const paths[], bool show_table) {
+void run_elf_batch(int count, const char* const paths[], bool show_table) {
     if (count <= 0) {
         kprintf("exec: missing ELF executable path\n");
         return;
@@ -562,79 +647,105 @@ void run_elf_batch(task::Policy policy, int count, const char* const paths[], bo
         return;
     }
 
-    char targets[max_concurrent_exec][max_path_len]{};
-    task::Process* procs[max_concurrent_exec]{};
-    uint32_t pids[max_concurrent_exec]{};
-    uintptr_t cr3s[max_concurrent_exec]{};
-
+    const bool hot_enqueue = exec_loop_running;
+    ActiveTaskSlot* batch[max_concurrent_exec]{};
     for (int i = 0; i < count; ++i) {
-        procs[i] = load_elf_process(paths[i], targets[i]);
-        if (procs[i] == nullptr) {
+        batch[i] = alloc_task_slot();
+        if (batch[i] == nullptr) {
+            kprintf("exec: too many active processes (max %u)\n",
+                    static_cast<unsigned>(max_active_tasks));
             for (int j = 0; j < i; ++j) {
-                (void)task::destroy_process(procs[j]);
+                if (batch[j]->proc != nullptr) {
+                    (void)task::destroy_process(batch[j]->proc);
+                }
+                *batch[j] = {};
             }
             return;
         }
-        pids[i] = procs[i]->pid;
-        cr3s[i] = procs[i]->address_space.page_table_root();
+        batch[i]->proc = load_elf_process(paths[i], batch[i]->path);
+        if (batch[i]->proc == nullptr) {
+            for (int j = 0; j <= i; ++j) {
+                if (batch[j]->proc != nullptr) {
+                    (void)task::destroy_process(batch[j]->proc);
+                }
+                *batch[j] = {};
+            }
+            return;
+        }
+        batch[i]->pid = batch[i]->proc->pid;
+        batch[i]->cr3 = batch[i]->proc->address_space.page_table_root();
+        batch[i]->inline_exit = hot_enqueue;
         gui::desktop::debug_log("Process spawn: pid=%u path=%s cr3=%p",
-                                static_cast<unsigned>(pids[i]), targets[i],
-                                reinterpret_cast<void*>(cr3s[i]));
+                                static_cast<unsigned>(batch[i]->pid), batch[i]->path,
+                                reinterpret_cast<void*>(batch[i]->cr3));
+        gui::desktop::task_record_spawn(batch[i]->pid, batch[i]->path, batch[i]->cr3);
+    }
+
+    // 若已有 ELF 正在调度中，直接热加入运行中的 MLFQ 就绪队列，实现 GUI 运行时并发启动。
+    if (hot_enqueue) {
+        for (int i = 0; i < count; ++i) {
+            task::enqueue_ready(*batch[i]->proc);
+        }
+        return;
     }
 
     if (show_table) {
-        kprintf("[exec: launching %d process(es) under %s]\n",
-                count, policy == task::Policy::round_robin ? "RR" : "MLFQ");
+        kprintf("[exec: launching %d process(es) under MLFQ]\n", count);
         for (int i = 0; i < count; ++i) {
             kprintf("  spawn pid=%u  %s  cr3=%p\n",
-                    static_cast<unsigned>(pids[i]), targets[i],
-                    reinterpret_cast<void*>(cr3s[i]));
+                    static_cast<unsigned>(batch[i]->pid), batch[i]->path,
+                    reinterpret_cast<void*>(batch[i]->cr3));
         }
     }
 
     const bool had_irqs = x86_64::interrupts_enabled();
     x86_64::disable_interrupts();
     task::SchedulerConfig cfg{};
-    cfg.policy = policy;
+    cfg.policy = task::Policy::mlfq;
     task::initialize_scheduler(cfg);
     for (int i = 0; i < count; ++i) {
-        task::enqueue_ready(*procs[i]);
+        task::enqueue_ready(*batch[i]->proc);
     }
-    task::run_scheduler();
-    if (had_irqs) {
-        x86_64::enable_interrupts();
+    exec_loop_running = true;
+    x86_64::enable_interrupts();
+
+    // 每执行完一个 MLFQ 时间片即回到内核泵送键鼠事件，保证运行长任务时 GUI 依然流畅可操作。
+    while (task::step_scheduler()) {
+        reap_exited_tasks();
+        pump_gui_events_during_exec();
+    }
+    reap_exited_tasks();
+    exec_loop_running = false;
+
+    if (!had_irqs) {
+        x86_64::disable_interrupts();
     }
 
     const auto sched = task::scheduler_stats();
+    gui::desktop::task_record_scheduler_batch(sched.context_switches, sched.preemptions, sched.boost_count);
     if (show_table) {
-        kprintf("[sched summary: policy=%s switches=%u preempts=%u boosts=%u]\n",
-                policy == task::Policy::round_robin ? "RR" : "MLFQ",
+        kprintf("[sched summary: policy=MLFQ switches=%u preempts=%u boosts=%u]\n",
                 static_cast<unsigned>(sched.context_switches),
                 static_cast<unsigned>(sched.preemptions),
                 static_cast<unsigned>(sched.boost_count));
     }
 
     for (int i = 0; i < count; ++i) {
-        const int status = procs[i]->exit_status;
-        const uint64_t ticks = procs[i]->total_ticks;
-        const uint64_t scheds = procs[i]->schedule_count;
-        const uint32_t demotes = procs[i]->demotion_count;
-        (void)task::destroy_process(procs[i]);
-
-        gui::desktop::debug_log("Process exit: pid=%u status=%d switches=%u preempts=%u",
-                                static_cast<unsigned>(pids[i]), status,
-                                static_cast<unsigned>(sched.context_switches),
-                                static_cast<unsigned>(sched.preemptions));
         if (show_table) {
             kprintf("  pid=%u  %s  exit=%d  ticks=%u  sched=%u  demotes=%u\n",
-                    static_cast<unsigned>(pids[i]), targets[i], status,
-                    static_cast<unsigned>(ticks), static_cast<unsigned>(scheds),
-                    static_cast<unsigned>(demotes));
+                    static_cast<unsigned>(batch[i]->pid), batch[i]->path, batch[i]->exit_status,
+                    static_cast<unsigned>(batch[i]->ticks), static_cast<unsigned>(batch[i]->scheds),
+                    static_cast<unsigned>(batch[i]->demotes));
         } else {
-            kprintf("[process exited with status %d]\n", status);
+            kprintf("[process exited with status %d]\n", batch[i]->exit_status);
         }
+        *batch[i] = {};
     }
     reset_line_pending = true;
+}
+
+bool has_running_tasks() {
+    return exec_loop_running;
 }
 
 void run_elf(const char* arg) {
@@ -643,7 +754,7 @@ void run_elf(const char* arg) {
         return;
     }
     const char* single[1] = {arg};
-    run_elf_batch(task::Policy::mlfq, 1, single, false);
+    run_elf_batch(1, single, false);
 }
 
 bool execute_line(const char* line) {
@@ -722,21 +833,8 @@ bool execute_line(const char* line) {
     } else if (str_eq(cmd, "readelf")) {
         cmd_readelf(argc >= 2 ? argv[1] : nullptr);
     } else if (str_eq(cmd, "exec")) {
-        task::Policy policy = task::Policy::mlfq;
-        bool explicit_policy = false;
-        int start = 1;
-        if (argc >= 2 && str_eq(argv[1], "--rr")) {
-            policy = task::Policy::round_robin;
-            explicit_policy = true;
-            start = 2;
-        } else if (argc >= 2 && str_eq(argv[1], "--mlfq")) {
-            policy = task::Policy::mlfq;
-            explicit_policy = true;
-            start = 2;
-        }
-        const int count = argc - start;
-        const bool show_table = explicit_policy || (count > 1);
-        run_elf_batch(policy, count, count > 0 ? &argv[start] : nullptr, show_table);
+        const int count = argc - 1;
+        run_elf_batch(count, count > 0 ? &argv[1] : nullptr, count > 1);
     } else if (str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown")) {
         kprintf_log(LogLevel::INFO, "Powering off SimpleOS...\n");
         x86_64::poweroff();

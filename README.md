@@ -4,7 +4,7 @@ SimpleOS 是一个面向操作系统课程实践的 x86_64 教学内核，使用
 
 ## 当前状态
 
-当前由**完全自研的两阶段 BIOS Bootloader（512B MBR + Stage 2 E820/VBE/ELF64/4 级分页）**在 QEMU BIOS 环境直接启动，无需外部引导器依赖。支持**命令行串口模式（`make run`）**与 **白色双栏 GUI 文件管理器 + 仿浏览器多标签交互控制台模式（`make run-gui`，支持 PS/2 键盘与鼠标点击/双击）**。开机自动完成无 `DEBUG` 冗余日志的系统自检（POST）后进入标准 POSIX/Linux 交互模式，左侧支持文件浏览/新建/编辑/删除/双击打开为右侧顶部标签页（`* Shell` 与 `* Debug` 两个标签固定不可关闭，`* Debug` 仅在 GUI 内实时展示内核与 GUI `[DEBUG]` 信息而不污染串口）。 [自研 Bootloader](docs/architecture/bootloader.md) · [内核架构](docs/architecture/overview.md) · [GUI 与标准控制台](docs/architecture/gui-shell.md) · [QEMU 验收命令](docs/guides/getting-started.md)
+当前由**完全自研的两阶段 BIOS Bootloader（512B MBR + Stage 2 E820/VBE/ELF64/4 级分页）**在 QEMU BIOS 环境直接启动，无需外部引导器依赖。支持**命令行串口模式（`make run`）**与 **白色三栏 GUI 桌面模式（`make run-gui`，左栏 FAT32 文件管理器 + 中栏仿浏览器多标签 `* Shell`/`* Debug` + 右栏常驻 Windows 风格任务管理器，支持 PS/2 键盘与鼠标点击/双击）**。开机自动完成无 `DEBUG` 冗余日志的系统自检（POST）后进入标准 POSIX/Linux 交互模式，支持多进程 ELF64 并发调度实验、实时 CPU/内存曲线监视与物理页帧零泄漏回收。 [自研 Bootloader](docs/architecture/bootloader.md) · [内核架构](docs/architecture/overview.md) · [GUI 与标准控制台](docs/architecture/gui-shell.md) · [QEMU 验收命令](docs/guides/getting-started.md)
 
 ## 快速启动
 

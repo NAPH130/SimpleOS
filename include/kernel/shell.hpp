@@ -12,6 +12,9 @@ bool change_dir(const char* path);
 // 从图形文件管理器或命令行触发运行一个 ELF64 程序（输出显示在终端）。
 void run_elf(const char* path);
 
+// 返回当前是否已有 ELF64 用户进程正在调度循环中运行。
+bool has_running_tasks();
+
 // 解析并执行单条标准命令行（供交互循环与自动化自检复用）。返回 false 表示收到 halt 命令。
 bool execute_line(const char* line);
 

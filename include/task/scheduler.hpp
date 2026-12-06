@@ -36,6 +36,10 @@ SchedulerStats scheduler_stats();
 // 将新建或就绪的进程加入对应策略队列；进程在排队和运行期间须保持有效。
 void enqueue_ready(Process& process);
 
+// 运行一次调度时间片（选中一个就绪任务执行至让权/抢占/阻塞/退出后返回）。
+// 若本轮执行了任务返回 true，无就绪任务返回 false；供图形 Shell 在时间片间隙处理键鼠输入。
+[[nodiscard]] bool step_scheduler();
+
 // 运行调度循环，直到所有已入队进程全部退出并完成资源回收。
 void run_scheduler();
 

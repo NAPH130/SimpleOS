@@ -43,6 +43,8 @@ void push_char(char ch) {
     }
 }
 
+volatile uint64_t irq_total = 0;
+
 }
 
 void init() {
@@ -52,6 +54,7 @@ void init() {
     right_shift = false;
     caps_lock = false;
     extended_prefix = false;
+    irq_total = 0;
 
     // 清空控制器中可能残留的旧按键字节。
     for (int i = 0; i < 16 && (x86_64::in8(status_port) & 0x01) != 0; ++i) {
@@ -69,6 +72,7 @@ void on_irq() {
         return; // 输出缓冲为空或属于辅助设备（鼠标）字节，不抢读。
     }
     const uint8_t scancode = x86_64::in8(data_port);
+    ++irq_total;
     if (scancode == 0xe0) {
         extended_prefix = true;
         return;
@@ -121,6 +125,10 @@ void on_irq() {
     if (ch != 0) {
         push_char(ch);
     }
+}
+
+uint64_t irq_count() {
+    return irq_total;
 }
 
 bool try_read_char(char& out) {

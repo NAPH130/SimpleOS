@@ -11,8 +11,8 @@ sudo apt install build-essential git xorriso qemu-system-x86
 
 ## 启动内核
 
-- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建自研 MBR 引导镜像 `build/simpleos.img` 与可写 FAT32 数据盘 `build/simpleos-disk.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`touch`、`mkdir`、`rm`、`echo ... > file`、`cat`、`readelf`、`exec`（支持 `exec [--rr|--mlfq] /BIN/CPUHOG.ELF /BIN/YIELD.ELF` 等 1~4 个 ELF64 并发调度实验）、`free`、`ps`、`poweroff` 等标准命令。
-- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示白色双栏桌面（左侧 FAT32 图形文件管理器，右侧仿浏览器多标签工作区且 `* Shell` 与 `* Debug` 均固定不可关闭），支持 **PS/2 鼠标点击/双击**与键盘快捷键（按 `Tab` 切换焦点，点击 `* Debug` 或按 `→`/`2` 随时查看全链路内核与 GUI `[DEBUG]` 信息）。
+- **命令行模式**：在仓库根目录执行 `make run`。Make 会构建自研 MBR 引导镜像 `build/simpleos.img` 与可写 FAT32 数据盘 `build/simpleos-disk.img`，以无图形串口模式启动 QEMU。开机自动执行自检（仅输出 `[INFO]`，无 `DEBUG` 日志），完成后进入 `simpleos:/$ ` 交互模式，可直接输入 `help`、`ls`、`touch`、`mkdir`、`rm`、`echo ... > file`、`cat`、`readelf`、`exec`（支持 `exec /BIN/LONGRUN.ELF /BIN/WORKER.ELF` 等 1~4 个 ELF64 MLFQ 并发调度）、`free`、`ps`、`poweroff` 等标准命令。
+- **GUI 图形桌面模式**：执行 `make run-gui` 打开 QEMU 图形窗口，显示白色三栏桌面（左栏 FAT32 图形文件管理器，中栏仿浏览器多标签工作区且 `* Shell` 与 `* Debug` 均固定不可关闭，右栏常驻任务管理器实时绘制 MLFQ CPU/内存曲线与进程状态表），支持 **PS/2 鼠标点击/双击**、键盘快捷键以及任务管理器手动刷新与清空历史记录。
 
 构建全程离线完成，无需下载外部引导器。输入 `poweroff` / `shutdown` 可直接触发 ACPI 关机并退出 QEMU，或按 `Ctrl+C` 强制结束。
 

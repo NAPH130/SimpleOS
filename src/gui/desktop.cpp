@@ -40,6 +40,9 @@ constexpr uint32_t col_blue = 0x1d4ed8u;
 constexpr uint32_t col_input_bg = 0xfffbebu;
 constexpr uint32_t col_btn_bg = 0xffffffu;
 constexpr uint32_t col_btn_border = 0x94a3b8u;
+constexpr uint32_t col_chart_grid = 0xe2e8f0u;
+constexpr uint32_t col_chart_cpu_fill = 0xdbeafeu;
+constexpr uint32_t col_chart_mem_fill = 0xdcfce7u;
 constexpr uint32_t col_cursor_outline = 0x0f172au;
 constexpr uint32_t col_cursor_fill = 0xffffffu;
 
@@ -114,6 +117,7 @@ Focus active_focus = Focus::shell;
 
 Rect fm_win{};
 Rect right_win{};
+Rect mon_win{};
 Rect tab_content{};
 Rect term_body{};
 
@@ -199,6 +203,37 @@ Rect tab_btn_save{};
 Rect tab_btn_cancel{};
 Rect tab_btn_run{};
 Rect tab_btn_close{};
+
+// 右侧常驻任务管理器（系统状态曲线 + 进程状态表 + 快捷演示按钮，全部静态零堆分配）。
+constexpr size_t mon_history_len = 32;
+constexpr size_t max_task_records = 16;
+
+struct TaskRecord {
+    uint32_t pid = 0;
+    char name[16]{};
+    uintptr_t cr3 = 0;
+    uint64_t ticks = 0;
+    uint64_t scheds = 0;
+    uint32_t demotes = 0;
+    int exit_status = 0;
+    bool running = false;
+};
+
+TaskRecord task_records[max_task_records]{};
+size_t task_record_count = 0;
+uint8_t cpu_hist[mon_history_len]{};
+uint64_t mem_hist_frames[mon_history_len]{};
+size_t hist_head = 0;
+uint64_t mon_total_switches = 0;
+uint64_t mon_total_preemptions = 0;
+uint64_t mon_total_boosts = 0;
+uint64_t mon_peak_frames = 0;
+uint8_t mon_last_cpu_pct = 4;
+uint32_t mon_running_users = 0;
+uint64_t mon_last_live_tick = 0;
+
+Rect mon_btn_refresh{};
+Rect mon_btn_clear{};
 
 uint32_t pack_rgb(uint32_t rgb) {
     const uint32_t r = (rgb >> 16) & 0xffu;
@@ -925,6 +960,326 @@ void draw_right_workspace() {
     }
 }
 
+void draw_line_clipped(const Rect& clip, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t rgb) {
+    const uint32_t packed = pack_rgb(rgb);
+    int32_t dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
+    int32_t dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
+    const int32_t sx = (x0 < x1) ? 1 : -1;
+    const int32_t sy = (y0 < y1) ? 1 : -1;
+    int32_t err = dx - dy;
+
+    const int32_t min_x = static_cast<int32_t>(clip.x);
+    const int32_t min_y = static_cast<int32_t>(clip.y);
+    const int32_t max_x = static_cast<int32_t>(clip.x + clip.w);
+    const int32_t max_y = static_cast<int32_t>(clip.y + clip.h);
+
+    for (int step = 0; step < 512; ++step) {
+        if (x0 >= min_x && x0 < max_x && y0 >= min_y && y0 < max_y) {
+            put_pixel(static_cast<uint32_t>(x0), static_cast<uint32_t>(y0), packed);
+            if (y0 + 1 < max_y) {
+                put_pixel(static_cast<uint32_t>(x0), static_cast<uint32_t>(y0 + 1), packed);
+            }
+        }
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        const int32_t e2 = err * 2;
+        if (e2 > -dy) {
+            err -= dy;
+            x0 += sx;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+void draw_sparkline(const Rect& box, const uint8_t (&samples)[mon_history_len],
+                    uint32_t line_col, uint32_t fill_col) {
+    if (box.w < 12 || box.h < 12) {
+        return;
+    }
+    fill_rect(box.x, box.y, box.w, box.h, col_bg);
+    // Windows 任务管理器风格浅灰网格线。
+    for (uint32_t gy = 1; gy < 4; ++gy) {
+        const uint32_t y = box.y + (box.h * gy) / 4;
+        fill_rect(box.x + 1, y, box.w - 2, 1, col_chart_grid);
+    }
+    for (uint32_t gx = 1; gx < 6; ++gx) {
+        const uint32_t x = box.x + (box.w * gx) / 6;
+        fill_rect(x, box.y + 1, 1, box.h - 2, col_chart_grid);
+    }
+
+    const uint32_t inner_w = box.w - 4;
+    const uint32_t inner_h = box.h - 4;
+    int32_t prev_x = 0;
+    int32_t prev_y = 0;
+    for (size_t i = 0; i < mon_history_len; ++i) {
+        const size_t idx = (hist_head + i) % mon_history_len;
+        const uint32_t val = samples[idx] > 100 ? 100u : static_cast<uint32_t>(samples[idx]);
+        const int32_t px = static_cast<int32_t>(box.x + 2 + (inner_w * i) / (mon_history_len - 1));
+        const int32_t py = static_cast<int32_t>(box.y + box.h - 2 - (inner_h * val) / 100);
+        if (i > 0) {
+            // 柔和面积填充 + 2px 折线。
+            const int32_t span = (px > prev_x) ? (px - prev_x) : 1;
+            for (int32_t fx = prev_x; fx <= px; ++fx) {
+                const int32_t fy = prev_y + ((py - prev_y) * (fx - prev_x)) / span;
+                const uint32_t top_y = static_cast<uint32_t>(fy < static_cast<int32_t>(box.y + 1)
+                                                             ? static_cast<int32_t>(box.y + 1) : fy);
+                const uint32_t bot_y = box.y + box.h - 1;
+                if (bot_y > top_y) {
+                    fill_rect(static_cast<uint32_t>(fx), top_y, 1, bot_y - top_y, fill_col);
+                }
+            }
+            draw_line_clipped(box, prev_x, prev_y, px, py, line_col);
+        }
+        prev_x = px;
+        prev_y = py;
+    }
+    draw_border(box, col_btn_border, 1);
+}
+
+void push_monitor_sample(uint8_t cpu_pct, uint64_t used_frames) {
+    cpu_hist[hist_head] = cpu_pct > 100 ? 100 : cpu_pct;
+    mem_hist_frames[hist_head] = used_frames;
+    hist_head = (hist_head + 1) % mon_history_len;
+    mon_last_cpu_pct = cpu_pct > 100 ? 100 : cpu_pct;
+    if (used_frames > mon_peak_frames) {
+        mon_peak_frames = used_frames;
+    }
+}
+
+void short_basename(const char* path, char (&dst)[16]) {
+    const char* base = (path != nullptr) ? path : "?";
+    for (const char* p = base; *p != '\0'; ++p) {
+        if (*p == '/' && p[1] != '\0') {
+            base = p + 1;
+        }
+    }
+    (void)append_str(dst, 0, sizeof(dst), base);
+}
+
+void draw_task_manager() {
+    if (!active || mon_win.w < 160 || mon_win.h < 320) {
+        return;
+    }
+    CursorHideGuard guard;
+
+    fill_rect(mon_win.x, mon_win.y, mon_win.w, card_header_h, col_header);
+    fill_rect(mon_win.x + 1, mon_win.y + card_header_h, mon_win.w - 2, 1, col_border);
+    fill_rect(mon_win.x + 2, mon_win.y + card_header_h + 1,
+              mon_win.w - 4, mon_win.h - card_header_h - 3, col_panel);
+    draw_border(mon_win, col_border, 1);
+
+    const uint32_t px = mon_win.x + 10;
+    const uint32_t inner_w = mon_win.w - 20;
+    const uint32_t max_chars = inner_w / cell_w;
+
+    draw_text_clipped(px, mon_win.y + 7, 16, "Task Manager", col_text, col_header);
+    const Rect pol_rect{mon_win.x + mon_win.w - 52, mon_win.y + 4, 44, 18};
+    fill_rect(pol_rect.x, pol_rect.y, pol_rect.w, pol_rect.h, col_green);
+    draw_text_clipped(pol_rect.x + 6, pol_rect.y + 3, 6, "MLFQ", col_bg, col_green);
+
+    uint32_t y = mon_win.y + card_header_h + 8;
+
+    // ── 区块 1：CPU 与调度器实时折线图 ──
+    char line[80]{};
+    size_t p = append_str(line, 0, sizeof(line), "CPU / Sched   ");
+    p = append_uint(line, p, sizeof(line), mon_last_cpu_pct);
+    p = append_str(line, p, sizeof(line), "%  ");
+    (void)append_str(line, p, sizeof(line), mon_running_users > 0 ? "[BUSY]" : "[IDLE]");
+    draw_text_clipped(px, y, max_chars, line, col_accent, col_panel);
+    y += 14;
+
+    const Rect cpu_box{px, y, inner_w, 64};
+    draw_sparkline(cpu_box, cpu_hist, col_accent, col_chart_cpu_fill);
+    y += cpu_box.h + 6;
+
+    const auto cur_sched = task::scheduler_stats();
+    const uint64_t show_switches = mon_total_switches + (mon_running_users > 0 ? cur_sched.context_switches : 0);
+    const uint64_t show_preempts = mon_total_preemptions + (mon_running_users > 0 ? cur_sched.preemptions : 0);
+    const uint64_t show_boosts = mon_total_boosts + (mon_running_users > 0 ? cur_sched.boost_count : 0);
+
+    p = append_str(line, 0, sizeof(line), "Switch:");
+    p = append_uint(line, p, sizeof(line), show_switches);
+    p = append_str(line, p, sizeof(line), "  Preempt:");
+    (void)append_uint(line, p, sizeof(line), show_preempts);
+    draw_text_clipped(px, y, max_chars, line, col_text, col_panel);
+    y += 14;
+
+    const uint64_t ticks = drivers::pit::ticks();
+    const uint32_t freq = drivers::pit::frequency_hz();
+    const uint64_t secs = freq > 0 ? (ticks / freq) : 0;
+    const uint64_t cs = freq > 0 ? ((ticks % freq) * 100 / freq) : 0;
+    p = append_str(line, 0, sizeof(line), "Boost :");
+    p = append_uint(line, p, sizeof(line), show_boosts);
+    p = append_str(line, p, sizeof(line), "  Up:");
+    p = append_uint(line, p, sizeof(line), secs);
+    p = append_str(line, p, sizeof(line), ".");
+    if (cs < 10) {
+        p = append_str(line, p, sizeof(line), "0");
+    }
+    p = append_uint(line, p, sizeof(line), cs);
+    (void)append_str(line, p, sizeof(line), "s");
+    draw_text_clipped(px, y, max_chars, line, col_muted, col_panel);
+    y += 18;
+
+    fill_rect(px, y, inner_w, 1, col_border);
+    y += 8;
+
+    // ── 区块 2：物理内存页帧进度条 + 自适应峰值折线图 ──
+    const auto mem = mm::memory_stats();
+    uint64_t scale_frames = 64;
+    for (size_t i = 0; i < mon_history_len; ++i) {
+        if (mem_hist_frames[i] > scale_frames) {
+            scale_frames = mem_hist_frames[i];
+        }
+    }
+    uint8_t mem_pct_hist[mon_history_len]{};
+    for (size_t i = 0; i < mon_history_len; ++i) {
+        const uint64_t scaled = (mem_hist_frames[i] * 100) / scale_frames;
+        mem_pct_hist[i] = static_cast<uint8_t>(scaled > 100 ? 100 : scaled);
+    }
+
+    p = append_str(line, 0, sizeof(line), "Memory  ");
+    p = append_uint(line, p, sizeof(line), mem.used_frames);
+    p = append_str(line, p, sizeof(line), "/");
+    p = append_uint(line, p, sizeof(line), mem.total_frames);
+    (void)append_str(line, p, sizeof(line), " fr");
+    draw_text_clipped(px, y, max_chars, line, col_green, col_panel);
+    y += 14;
+
+    // 进度条。
+    const Rect bar_box{px, y, inner_w, 10};
+    fill_rect(bar_box.x, bar_box.y, bar_box.w, bar_box.h, col_tab_bar);
+    if (mem.total_frames > 0 && mem.used_frames > 0) {
+        uint32_t fill_w = static_cast<uint32_t>((mem.used_frames * (bar_box.w - 2)) / mem.total_frames);
+        if (fill_w < 3) fill_w = 3;
+        if (fill_w > bar_box.w - 2) fill_w = bar_box.w - 2;
+        fill_rect(bar_box.x + 1, bar_box.y + 1, fill_w, bar_box.h - 2, col_green);
+    }
+    draw_border(bar_box, col_btn_border, 1);
+    y += bar_box.h + 5;
+
+    const Rect mem_box{px, y, inner_w, 52};
+    draw_sparkline(mem_box, mem_pct_hist, col_green, col_chart_mem_fill);
+    y += mem_box.h + 6;
+
+    p = append_str(line, 0, sizeof(line), "Used:");
+    p = append_uint(line, p, sizeof(line), mem.used_frames * 4);
+    p = append_str(line, p, sizeof(line), "K  Peak:");
+    p = append_uint(line, p, sizeof(line), mon_peak_frames);
+    (void)append_str(line, p, sizeof(line), "fr");
+    draw_text_clipped(px, y, max_chars, line, col_text, col_panel);
+    y += 14;
+
+    p = append_str(line, 0, sizeof(line), "IRQ PIT:");
+    p = append_uint(line, p, sizeof(line), ticks);
+    p = append_str(line, p, sizeof(line), " K:");
+    p = append_uint(line, p, sizeof(line), drivers::keyboard::irq_count());
+    p = append_str(line, p, sizeof(line), " M:");
+    (void)append_uint(line, p, sizeof(line), drivers::mouse::irq_count());
+    draw_text_clipped(px, y, max_chars, line, col_muted, col_panel);
+    y += 18;
+
+    fill_rect(px, y, inner_w, 1, col_border);
+    y += 8;
+
+    // ── 区块 3：进程监控表与通用按钮（手动刷新 / 清空历史） ──
+    draw_text_clipped(px, y, max_chars, "Processes (Live & History)", col_text, col_panel);
+    y += 16;
+
+    const uint32_t btn_gap = 8;
+    const uint32_t btn_w = (inner_w - btn_gap) / 2;
+    mon_btn_refresh = {px, y, btn_w, 20};
+    mon_btn_clear = {px + btn_w + btn_gap, y, inner_w - btn_w - btn_gap, 20};
+    draw_button(mon_btn_refresh, "Refresh", col_accent, col_btn_bg, col_btn_border);
+    draw_button(mon_btn_clear, "Clear History", col_red, col_btn_bg, col_btn_border);
+    y += 26;
+
+    // 表头。
+    fill_rect(px, y, inner_w, 16, col_header);
+    draw_text_clipped(px + 2, y + 2, max_chars, "PID NAME      STAT  TK  DM", col_muted, col_header);
+    y += 18;
+
+    const uint32_t footer_y = mon_win.y + mon_win.h - 24;
+    const uint32_t row_h = 16;
+
+    // 第 0 行：常驻内核/Shell 主控进程。
+    if (y + row_h <= footer_y) {
+        fill_rect(px, y, inner_w, row_h, col_bg);
+        const char* kstat = (mon_running_users > 0) ? "WAIT " : "RUN  ";
+        p = append_str(line, 0, sizeof(line), " 0  kernel    ");
+        p = append_str(line, p, sizeof(line), kstat);
+        (void)append_str(line, p, sizeof(line), "--   0");
+        draw_text_clipped(px + 2, y + 2, max_chars, line,
+                          mon_running_users > 0 ? col_muted : col_green, col_bg);
+        y += row_h;
+    }
+
+    // 用户态 ELF 进程列表（最新记录置顶显示）。
+    for (size_t i = 0; i < task_record_count && y + row_h <= footer_y; ++i) {
+        const TaskRecord& rec = task_records[task_record_count - 1 - i];
+        const uint32_t bg = (i % 2 == 0) ? col_panel : col_bg;
+        fill_rect(px, y, inner_w, row_h, bg);
+
+        char row[64]{};
+        size_t rp = 0;
+        if (rec.pid < 10) {
+            row[rp++] = ' ';
+        }
+        rp = append_uint(row, rp, sizeof(row), rec.pid);
+        while (rp < 4) row[rp++] = ' ';
+        size_t np = 0;
+        while (rec.name[np] != '\0' && np < 9 && rp + 1 < sizeof(row)) {
+            row[rp++] = rec.name[np++];
+        }
+        while (rp < 14) row[rp++] = ' ';
+
+        uint32_t fg = col_text;
+        if (rec.running) {
+            rp = append_str(row, rp, sizeof(row), "RUN   ");
+            fg = col_green;
+        } else if (rec.exit_status < 0) {
+            rp = append_str(row, rp, sizeof(row), "FLT   ");
+            fg = col_red;
+        } else {
+            rp = append_str(row, rp, sizeof(row), "OK    ");
+            fg = col_muted;
+        }
+        if (rec.ticks < 10) row[rp++] = ' ';
+        rp = append_uint(row, rp, sizeof(row), rec.ticks);
+        rp = append_str(row, rp, sizeof(row), "  ");
+        if (rec.demotes < 10) row[rp++] = ' ';
+        (void)append_uint(row, rp, sizeof(row), rec.demotes);
+        draw_text_clipped(px + 2, y + 2, max_chars, row, fg, bg);
+        y += row_h;
+    }
+
+    // 底部摘要条：显示最近进程 CR3 与退出码。
+    fill_rect(mon_win.x + 2, footer_y - 1, mon_win.w - 4, 1, col_border);
+    fill_rect(mon_win.x + 2, footer_y, mon_win.w - 4, 22, col_header);
+    if (task_record_count > 0) {
+        const TaskRecord& last = task_records[task_record_count - 1];
+        p = append_str(line, 0, sizeof(line), "Last P");
+        p = append_uint(line, p, sizeof(line), last.pid);
+        p = append_str(line, p, sizeof(line), " cr3=");
+        p = append_hex(line, p, sizeof(line), last.cr3);
+        p = append_str(line, p, sizeof(line), " ex=");
+        if (last.exit_status < 0) {
+            p = append_str(line, p, sizeof(line), "-");
+            (void)append_uint(line, p, sizeof(line), static_cast<uint64_t>(-last.exit_status));
+        } else {
+            (void)append_uint(line, p, sizeof(line), static_cast<uint64_t>(last.exit_status));
+        }
+        draw_text_clipped(px, footer_y + 5, max_chars, line, col_text, col_header);
+    } else {
+        draw_text_clipped(px, footer_y + 5, max_chars, "Idle - run ELF from Files/Shell",
+                          col_muted, col_header);
+    }
+}
+
 void draw_file_manager() {
     if (!active) {
         return;
@@ -1255,11 +1610,14 @@ void run_active_elf_tab() {
     char exec_path[128]{};
     (void)append_str(exec_path, 0, sizeof(exec_path), tabs[current_tab].path);
     debug_log("GUI run ELF64: %s", exec_path);
+    const bool nested = kernel::shell::has_running_tasks();
     // 切回固定 Shell 标签页以观察 ELF64 实时运行输出。
     activate_tab(0, true);
     kprintf("\n[GUI] exec %s\n", exec_path);
     kernel::shell::run_elf(exec_path);
-    kprintf("simpleos:%s$ ", kernel::shell::current_dir());
+    if (!nested) {
+        kprintf("simpleos:%s$ ", kernel::shell::current_dir());
+    }
     refresh_status();
 }
 
@@ -1536,18 +1894,37 @@ bool init(const boot::FramebufferInfo& info) {
     debug_total_events = 0;
     debug_btn_clear = {};
 
+    task_record_count = 0;
+    hist_head = 0;
+    for (size_t i = 0; i < mon_history_len; ++i) {
+        cpu_hist[i] = 4;
+        mem_hist_frames[i] = 0;
+    }
+    mon_total_switches = 0;
+    mon_total_preemptions = 0;
+    mon_total_boosts = 0;
+    mon_peak_frames = 0;
+    mon_last_cpu_pct = 4;
+    mon_running_users = 0;
+    mon_last_live_tick = 0;
+    mon_btn_refresh = {};
+    mon_btn_clear = {};
+
     fill_rect(0, 0, static_cast<uint32_t>(fb.width), static_cast<uint32_t>(fb.height), col_bg);
     fill_rect(0, 0, static_cast<uint32_t>(fb.width), top_bar_h, col_header);
     fill_rect(0, top_bar_h, static_cast<uint32_t>(fb.width), 2, col_accent);
 
     const uint32_t content_y = top_bar_h + 2 + margin;
     const uint32_t content_h = static_cast<uint32_t>(fb.height) - content_y - margin;
-    const uint32_t left_w = (fb.width >= 1000) ? 344 : 250;
+    const uint32_t left_w = (fb.width >= 1000) ? 276 : 216;
+    const uint32_t mon_w = (fb.width >= 1000) ? 292 : 224;
 
     fm_win = {margin, content_y, left_w, content_h};
 
     const uint32_t right_x = margin + left_w + margin;
-    right_win = {right_x, content_y, static_cast<uint32_t>(fb.width) - right_x - margin, content_h};
+    const uint32_t mon_x = static_cast<uint32_t>(fb.width) - margin - mon_w;
+    right_win = {right_x, content_y, mon_x - margin - right_x, content_h};
+    mon_win = {mon_x, content_y, mon_w, content_h};
     tab_content = {
         right_win.x + 2,
         right_win.y + tab_bar_h,
@@ -1801,6 +2178,11 @@ void refresh_status() {
     if (fb.width > bar_w + 16) {
         draw_text_clipped(static_cast<uint32_t>(fb.width) - bar_w - 14, 10, 64, bar, col_text, col_header);
     }
+
+    const uint8_t idle_cpu = (mon_running_users > 0) ? 88u
+        : static_cast<uint8_t>(mon_last_cpu_pct > 12 ? (mon_last_cpu_pct / 2) : 4u);
+    push_monitor_sample(idle_cpu, mem.used_frames);
+    draw_task_manager();
 }
 
 void enable_mouse_cursor(int32_t x, int32_t y) {
@@ -1845,10 +2227,22 @@ void handle_mouse_event(const drivers::mouse::MouseEvent& event) {
         return;
     }
 
-    // 1. 顶部状态栏焦点徽章：点击在左侧文件管理器与右侧活动标签页间切换焦点。
+    // 1. 顶部状态栏焦点徽章：点击在左侧文件管理器与中间活动标签页间切换焦点。
     if (rect_contains(focus_pill_rect, nx, ny)) {
         debug_log("mouse click (%d,%d) -> focus_pill", nx, ny);
         toggle_focus();
+        return;
+    }
+
+    // 1.5 右侧常驻任务管理器通用按钮：立即刷新指标、清空已退出历史。
+    if (rect_contains(mon_btn_refresh, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> TaskMgr [Refresh]", nx, ny);
+        refresh_status();
+        return;
+    }
+    if (rect_contains(mon_btn_clear, nx, ny)) {
+        debug_log("mouse click (%d,%d) -> TaskMgr [Clear]", nx, ny);
+        task_manager_clear();
         return;
     }
 
@@ -2033,8 +2427,10 @@ bool control_center(Control ctrl, int32_t& x, int32_t& y) {
         case Control::tab_edit:       return rect_center(tab_btn_edit, x, y);
         case Control::tab_save:       return rect_center(tab_btn_save, x, y);
         case Control::tab_cancel:     return rect_center(tab_btn_cancel, x, y);
-        case Control::tab_run:        return rect_center(tab_btn_run, x, y);
-        case Control::tab_close:      return rect_center(tab_btn_close, x, y);
+        case Control::tab_run:           return rect_center(tab_btn_run, x, y);
+        case Control::tab_close:         return rect_center(tab_btn_close, x, y);
+        case Control::mon_refresh:       return rect_center(mon_btn_refresh, x, y);
+        case Control::mon_clear:         return rect_center(mon_btn_clear, x, y);
     }
     return false;
 }
@@ -2175,6 +2571,103 @@ void debug_clear() {
 
 size_t debug_log_count() {
     return debug_count;
+}
+
+void task_record_spawn(uint32_t pid, const char* path, uintptr_t cr3) {
+    if (!active) {
+        return;
+    }
+    if (task_record_count >= max_task_records) {
+        for (size_t i = 1; i < max_task_records; ++i) {
+            task_records[i - 1] = task_records[i];
+        }
+        task_record_count = max_task_records - 1;
+    }
+    TaskRecord& rec = task_records[task_record_count++];
+    rec = {};
+    rec.pid = pid;
+    short_basename(path, rec.name);
+    rec.cr3 = cr3;
+    rec.running = true;
+    ++mon_running_users;
+
+    const auto mem = mm::memory_stats();
+    push_monitor_sample(85, mem.used_frames);
+    draw_task_manager();
+}
+
+void task_record_tick(uint32_t pid, uint64_t ticks, uint64_t scheds, uint32_t demotes) {
+    if (!active) {
+        return;
+    }
+    for (size_t i = task_record_count; i > 0; --i) {
+        TaskRecord& rec = task_records[i - 1];
+        if (rec.pid == pid) {
+            rec.ticks = ticks;
+            rec.scheds = scheds;
+            rec.demotes = demotes;
+            break;
+        }
+    }
+    // 节流至每 10 ticks（100 ms ≈ 10 FPS）采样重绘一次，让长任务在 32 点折线图上平滑滚动 3.2 秒窗口。
+    const uint64_t now = drivers::pit::ticks();
+    if (now < mon_last_live_tick + 10) {
+        return;
+    }
+    mon_last_live_tick = now;
+    const auto mem = mm::memory_stats();
+    const uint8_t busy = (mon_running_users > 1) ? 98u : 88u;
+    push_monitor_sample(busy, mem.used_frames);
+    draw_task_manager();
+}
+
+void task_record_exit(uint32_t pid, int status, uint64_t ticks, uint64_t scheds, uint32_t demotes) {
+    if (!active) {
+        return;
+    }
+    for (size_t i = task_record_count; i > 0; --i) {
+        TaskRecord& rec = task_records[i - 1];
+        if (rec.pid == pid) {
+            rec.exit_status = status;
+            rec.ticks = ticks;
+            rec.scheds = scheds;
+            rec.demotes = demotes;
+            if (rec.running && mon_running_users > 0) {
+                --mon_running_users;
+            }
+            rec.running = false;
+            break;
+        }
+    }
+    const auto mem = mm::memory_stats();
+    push_monitor_sample(mon_running_users > 0 ? 75u : 22u, mem.used_frames);
+    draw_task_manager();
+}
+
+void task_record_scheduler_batch(uint64_t switches, uint64_t preemptions, uint64_t boosts) {
+    if (!active) {
+        return;
+    }
+    mon_total_switches += switches;
+    mon_total_preemptions += preemptions;
+    mon_total_boosts += boosts;
+}
+
+void task_manager_clear() {
+    size_t kept = 0;
+    for (size_t i = 0; i < task_record_count; ++i) {
+        if (task_records[i].running) {
+            task_records[kept++] = task_records[i];
+        }
+    }
+    task_record_count = kept;
+    if (active) {
+        draw_task_manager();
+    }
+}
+
+size_t task_manager_count() {
+    return task_record_count;
 }
 
 }
