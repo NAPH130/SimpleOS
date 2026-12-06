@@ -1,7 +1,10 @@
 #include <abi/syscall.hpp>
+#include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/paging.hpp>
+#include <drivers/keyboard.hpp>
 #include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
+#include <gui/desktop.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/syscall.hpp>
 #include <mm/address_space.hpp>
@@ -10,6 +13,63 @@
 
 namespace kernel::syscall {
 namespace {
+
+constexpr size_t stdin_buffer_capacity = 128;
+char stdin_ring[stdin_buffer_capacity]{};
+size_t stdin_head = 0;
+size_t stdin_tail = 0;
+size_t stdin_count = 0;
+
+bool pop_stdin_char(char& out) {
+    const bool had_irqs = x86_64::interrupts_enabled();
+    x86_64::disable_interrupts();
+    bool ok = false;
+    if (stdin_count > 0) {
+        out = stdin_ring[stdin_head];
+        stdin_head = (stdin_head + 1) % stdin_buffer_capacity;
+        --stdin_count;
+        ok = true;
+    }
+    if (had_irqs) {
+        x86_64::enable_interrupts();
+    }
+    return ok;
+}
+
+bool read_console_char(char& out) {
+    if (pop_stdin_char(out)) {
+        return true;
+    }
+    if (serial::try_read_char(out)) {
+        return true;
+    }
+    if (!gui::desktop::is_active() && drivers::keyboard::try_read_char(out)) {
+        return true;
+    }
+    return false;
+}
+
+intptr_t read(uint64_t fd, uintptr_t buffer, size_t size) {
+    if (fd != abi::syscall::stdin_fd) {
+        return abi::syscall::bad_file_descriptor;
+    }
+    if (size > INTPTR_MAX) {
+        return abi::syscall::invalid_argument;
+    }
+    if (!x86_64::paging::user_buffer_writable(buffer, size)) {
+        return abi::syscall::bad_address;
+    }
+    auto* dst = reinterpret_cast<char*>(buffer);
+    size_t received = 0;
+    while (received < size) {
+        char ch = 0;
+        if (!read_console_char(ch)) {
+            break;
+        }
+        dst[received++] = ch;
+    }
+    return static_cast<intptr_t>(received);
+}
 
 intptr_t write(uint64_t fd, uintptr_t buffer, size_t size) {
     if (fd != abi::syscall::console_fd) {
@@ -136,8 +196,35 @@ void dispatch(x86_64::TrapFrame& frame) {
         case abi::syscall::shm_open:
             frame.rax = shm_open(static_cast<uint32_t>(frame.rdi));
             return;
+        case abi::syscall::read:
+            frame.rax = read(frame.rdi, frame.rsi, frame.rdx);
+            return;
         default:
             frame.rax = abi::syscall::not_implemented;
+    }
+}
+
+void push_stdin_char(char ch) {
+    const bool had_irqs = x86_64::interrupts_enabled();
+    x86_64::disable_interrupts();
+    if (stdin_count < stdin_buffer_capacity) {
+        stdin_ring[stdin_tail] = ch;
+        stdin_tail = (stdin_tail + 1) % stdin_buffer_capacity;
+        ++stdin_count;
+    }
+    if (had_irqs) {
+        x86_64::enable_interrupts();
+    }
+}
+
+void clear_stdin() {
+    const bool had_irqs = x86_64::interrupts_enabled();
+    x86_64::disable_interrupts();
+    stdin_head = 0;
+    stdin_tail = 0;
+    stdin_count = 0;
+    if (had_irqs) {
+        x86_64::enable_interrupts();
     }
 }
 

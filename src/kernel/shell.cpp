@@ -10,6 +10,7 @@
 #include <gui/desktop.hpp>
 #include <kernel/console.hpp>
 #include <kernel/shell.hpp>
+#include <kernel/syscall.hpp>
 #include <loader/elf.hpp>
 #include <mm/address_space.hpp>
 #include <mm/memory.hpp>
@@ -540,6 +541,8 @@ void pump_gui_events_during_exec() {
             gui::desktop::switch_tab_prev();
         } else if (ch == drivers::keyboard::key_right) {
             gui::desktop::switch_tab_next();
+        } else if (static_cast<uint8_t>(ch) < 0x80) {
+            kernel::syscall::push_stdin_char(ch);
         }
     }
 }
@@ -716,6 +719,7 @@ void run_elf_batch(int count, const char* const paths[], bool show_table) {
     }
     reap_exited_tasks();
     exec_loop_running = false;
+    kernel::syscall::clear_stdin();
 
     if (!had_irqs) {
         x86_64::disable_interrupts();

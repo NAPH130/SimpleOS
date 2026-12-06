@@ -18,8 +18,9 @@ constexpr size_t page_index(uintptr_t address, unsigned shift) {
     return (address >> shift) & 0x1ff;
 }
 
-// 检查当前页表中的整个用户范围。调用方须保证校验和读取期间映射保持稳定。
+// 检查当前页表中的整个用户范围。调用方须保证校验和读写期间映射保持稳定。
 [[nodiscard]] bool user_buffer_readable(uintptr_t address, size_t size);
+[[nodiscard]] bool user_buffer_writable(uintptr_t address, size_t size);
 
 enum class UserPageAccess {
     read_execute, // 用户代码页，写权限关闭。

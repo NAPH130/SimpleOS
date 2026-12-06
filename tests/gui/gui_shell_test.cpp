@@ -10,6 +10,7 @@
 #include <fs/vfs.hpp>
 #include <gui/desktop.hpp>
 #include <kernel/shell.hpp>
+#include <kernel/syscall.hpp>
 #include <loader/elf.hpp>
 #include <mm/memory.hpp>
 #include <task/scheduler.hpp>
@@ -247,10 +248,10 @@ void verify_gui_file_manager_ops() {
 
     gui::desktop::set_focus(gui::desktop::Focus::shell);
 
-    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 6 个 ELF64 程序。
+    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 7 个 ELF64 程序。
     const char* elf_paths[] = {
         "/BIN/HELLO.ELF", "/BIN/WORKER.ELF", "/BIN/MEMTEST.ELF",
-        "/BIN/FAULT.ELF", "/BIN/LONGRUN.ELF", "/BIN/SYNC.ELF",
+        "/BIN/FAULT.ELF", "/BIN/LONGRUN.ELF", "/BIN/SYNC.ELF", "/BIN/FIB.ELF",
     };
     for (const char* path : elf_paths) {
         fs::fat32::EntryInfo elf_entry{};
@@ -319,6 +320,14 @@ extern "C" [[noreturn]] void kernel_main() {
     for (const char* cmd : commands) {
         require_trap_test(kernel::shell::execute_line(cmd), "Unexpected halt during GUI shell test.");
     }
+
+    // 预注入标准输入序列验证 /BIN/FIB.ELF 的交互读取（sys_read）与 64 位精确斐波那契计算。
+    const char* fib_input = "10\n93\nq\n";
+    for (const char* p = fib_input; *p != '\0'; ++p) {
+        kernel::syscall::push_stdin_char(*p);
+    }
+    require_trap_test(kernel::shell::execute_line("exec /BIN/FIB.ELF"),
+                      "Unexpected halt during FIB.ELF test.");
 
     verify_gui_file_manager_ops();
     verify_gui_mouse_ops();

@@ -17,7 +17,9 @@ inline constexpr uint64_t sem_wait = 9;
 inline constexpr uint64_t sem_signal = 10;
 inline constexpr uint64_t sem_close = 11;
 inline constexpr uint64_t shm_open = 12;
-inline constexpr int console_fd = 1; // 当前唯一的输出目标，对应串口终端。
+inline constexpr uint64_t read = 13;
+inline constexpr int stdin_fd = 0;   // 标准输入（PS/2 键盘 / 串口终端）。
+inline constexpr int console_fd = 1; // 标准输出，对应串口与图形终端。
 
 // 返回值使用有符号整数。负值是内核和用户程序共同解释的错误码。
 inline constexpr intptr_t permission_denied = -1;

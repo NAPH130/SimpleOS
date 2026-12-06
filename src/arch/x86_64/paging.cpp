@@ -64,12 +64,13 @@ bool is_large_page(uint64_t entry, unsigned shift) {
     return (shift == 21 || shift == 30) && (entry & large_page) != 0;
 }
 
-bool user_page_present(const PageTable& table, uintptr_t address) {
+bool user_page_accessible(const PageTable& table, uintptr_t address, bool require_writable) {
+    const uint64_t required = user_page_flags | (require_writable ? page_writable : 0);
     uintptr_t physical_table = table.root;
     for (unsigned shift = table.root_shift; ; shift -= index_bits) {
         const uint64_t entry = table.entries(physical_table)[page_index(address, shift)];
-        // 每一级都须允许用户访问。2 MiB 和 1 GiB 大页提前结束遍历。
-        if ((entry & user_page_flags) != user_page_flags) {
+        // 每一级都须允许用户访问（写校验时每一级还须具备可写权限）。2 MiB 和 1 GiB 大页提前结束遍历。
+        if ((entry & required) != required) {
             return false;
         }
         if (shift == page_shift || is_large_page(entry, shift)) {
@@ -224,7 +225,7 @@ bool find_user_range(uintptr_t root, uintptr_t begin, uintptr_t end, size_t size
     return false;
 }
 
-bool user_buffer_readable(uintptr_t address, size_t size) {
+bool user_buffer_accessible(uintptr_t address, size_t size, bool require_writable) {
     if (size == 0) {
         return true;
     }
@@ -233,7 +234,7 @@ bool user_buffer_readable(uintptr_t address, size_t size) {
     constexpr uintptr_t smap = 1ull << 21;
     constexpr uintptr_t pke = 1ull << 22;
     PageTable table;
-    // 当前内核直接读取用户指针，启用 SMAP 或保护键后需要专门的用户访问路径。
+    // 当前内核直接访问用户指针，启用 SMAP 或保护键后需要专门的用户访问路径。
     if ((cr4 & (smap | pke)) != 0 || !page_table_for(current_page_table_root(), cr4, table)) {
         return false;
     }
@@ -245,11 +246,19 @@ bool user_buffer_readable(uintptr_t address, size_t size) {
 
     const uintptr_t last_page = (address + size - 1) & ~(page_size - 1);
     for (uintptr_t page = address & ~(page_size - 1); page <= last_page; page += page_size) {
-        if (!user_page_present(table, page)) {
+        if (!user_page_accessible(table, page, require_writable)) {
             return false;
         }
     }
     return true;
+}
+
+bool user_buffer_readable(uintptr_t address, size_t size) {
+    return user_buffer_accessible(address, size, false);
+}
+
+bool user_buffer_writable(uintptr_t address, size_t size) {
+    return user_buffer_accessible(address, size, true);
 }
 
 bool map_user_page(uintptr_t virtual_address, UserPageAccess access, uintptr_t& physical_address) {

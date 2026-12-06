@@ -55,7 +55,7 @@ FS_TEST_OBJECT := $(BUILD)/tests/fs/fs_elf_test.o
 FS_TEST_ELF := $(BUILD)/tests/fs-elf.elf
 FS_TEST_IMG := $(BUILD)/tests/fs-elf.img
 FS_FAT32_IMG := $(BUILD)/tests/fat32.img
-FS_USER_NAMES := hello worker memtest fault longrun sync
+FS_USER_NAMES := hello worker memtest fault longrun sync fib
 FS_USER_ELFS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/%.elf)
 FS_USER_OBJECTS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/elf_%.o)
 GUI_TEST_OBJECT := $(BUILD)/tests/gui/gui_shell_test.o
