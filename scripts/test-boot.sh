@@ -200,6 +200,7 @@ if [ "$scenario" != boot ]; then
                 "PASS: 6 pages R/W ok" \
                 "\[exec: launching 2 process(es) under MLFQ\]" \
                 "\[sched summary: policy=MLFQ" \
+                "ops=80 balance=800" \
                 "Scheduler policy :" \
                 "GUI file manager create, edit, open, and delete passed." \
                 "PS/2 mouse cursor and GUI click interactions passed." \

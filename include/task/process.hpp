@@ -54,6 +54,7 @@ struct Process {
 
     Process* next_ready = nullptr;
     Process* next_waiter = nullptr;
+    uint8_t ipc_sem_refs[16]{}; // 当前进程持有的用户态内核信号量引用计数，退出时自动清理。
 };
 
 // 创建用户进程控制块，接管已装载好的独立 AddressSpace，并为其分配独立内核栈与初始上下文。

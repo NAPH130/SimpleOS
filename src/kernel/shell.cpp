@@ -724,10 +724,12 @@ void run_elf_batch(int count, const char* const paths[], bool show_table) {
     const auto sched = task::scheduler_stats();
     gui::desktop::task_record_scheduler_batch(sched.context_switches, sched.preemptions, sched.boost_count);
     if (show_table) {
-        kprintf("[sched summary: policy=MLFQ switches=%u preempts=%u boosts=%u]\n",
+        kprintf("[sched summary: policy=MLFQ switches=%u preempts=%u boosts=%u blk=%u wk=%u]\n",
                 static_cast<unsigned>(sched.context_switches),
                 static_cast<unsigned>(sched.preemptions),
-                static_cast<unsigned>(sched.boost_count));
+                static_cast<unsigned>(sched.boost_count),
+                static_cast<unsigned>(sched.blocks),
+                static_cast<unsigned>(sched.wakeups));
     }
 
     for (int i = 0; i < count; ++i) {

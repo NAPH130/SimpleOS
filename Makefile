@@ -22,7 +22,8 @@ STAGE2_BIN := $(BUILD)/boot/stage2.bin
 
 SOURCES := src/boot/boot.cpp src/kernel/main.cpp src/kernel/console.cpp src/kernel/shell.cpp \
     src/drivers/serial.cpp src/drivers/pic.cpp src/drivers/pit.cpp src/drivers/keyboard.cpp \
-    src/drivers/mouse.cpp src/drivers/ata.cpp src/kernel/syscall.cpp src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
+    src/drivers/mouse.cpp src/drivers/ata.cpp src/kernel/ipc.cpp src/kernel/syscall.cpp \
+    src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
     src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp src/mm/physical_frames.cpp \
     src/mm/address_space.cpp src/mm/kernel_heap.cpp src/sync/primitives.cpp \
     src/fs/fat32.cpp src/loader/elf.cpp src/gui/desktop.cpp \
@@ -53,7 +54,7 @@ FS_TEST_OBJECT := $(BUILD)/tests/fs/fs_elf_test.o
 FS_TEST_ELF := $(BUILD)/tests/fs-elf.elf
 FS_TEST_IMG := $(BUILD)/tests/fs-elf.img
 FS_FAT32_IMG := $(BUILD)/tests/fat32.img
-FS_USER_NAMES := hello worker memtest fault longrun
+FS_USER_NAMES := hello worker memtest fault longrun sync
 FS_USER_ELFS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/%.elf)
 FS_USER_OBJECTS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/elf_%.o)
 GUI_TEST_OBJECT := $(BUILD)/tests/gui/gui_shell_test.o

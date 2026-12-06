@@ -36,6 +36,8 @@ public:
 
     // 系统调用分配可读写页，且只可释放通过该接口建立的区域。
     [[nodiscard]] bool allocate_user(size_t bytes, uintptr_t& virtual_address);
+    [[nodiscard]] bool map_shared_user(uintptr_t physical_frame, uint32_t shm_slot,
+                                       uintptr_t& virtual_address);
     [[nodiscard]] bool release_user(uintptr_t virtual_address);
     [[nodiscard]] bool physical_frame(uintptr_t virtual_address, uintptr_t& frame) const;
 

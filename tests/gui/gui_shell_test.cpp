@@ -247,10 +247,10 @@ void verify_gui_file_manager_ops() {
 
     gui::desktop::set_focus(gui::desktop::Focus::shell);
 
-    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 5 个 ELF64 程序。
+    // 验证 GUI ELF 标签页仅读 1024B 头部即可结合文件总长完整解析 /BIN 下全部 6 个 ELF64 程序。
     const char* elf_paths[] = {
         "/BIN/HELLO.ELF", "/BIN/WORKER.ELF", "/BIN/MEMTEST.ELF",
-        "/BIN/FAULT.ELF", "/BIN/LONGRUN.ELF",
+        "/BIN/FAULT.ELF", "/BIN/LONGRUN.ELF", "/BIN/SYNC.ELF",
     };
     for (const char* path : elf_paths) {
         fs::fat32::EntryInfo elf_entry{};
@@ -312,6 +312,7 @@ extern "C" [[noreturn]] void kernel_main() {
         "exec HELLO.ELF",
         "exec MEMTEST.ELF",
         "exec HELLO.ELF WORKER.ELF",
+        "exec SYNC.ELF SYNC.ELF",
         "ps",
         "uptime",
     };

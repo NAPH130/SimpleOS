@@ -32,6 +32,14 @@ flowchart TD
 - 仅允许当前持锁任务执行 `unlock()`，非持锁任务的误解锁会被直接忽略；
 - 释放锁时若等待队列非空，直接将 `owner_` 移交给队首等待者再唤醒，保证任意时刻至多一个任务持有临界区所有权。
 
+## 用户态跨进程同步与共享内存（IPC）
+
+为让 Ring 3 独立地址空间中的多个 ELF64 用户进程也能真正共享数据并加锁互斥，[ipc.hpp](../../include/kernel/ipc.hpp) 与 [ipc.cpp](../../src/kernel/ipc.cpp) 通过 `int 0x80` 暴露了 5 个跨进程同步系统调用： [用户态封装](../../src/user/syscall.cpp) · [系统调用分发](../../src/kernel/syscall.cpp)
+
+- **内核托管信号量（`sys_sem_open` / `sys_sem_wait` / `sys_sem_signal` / `sys_sem_close`）**：按非零整数 `key` 创建或附加到内核 `Semaphore`，直接复用内核阻塞等待队列与 Direct Handoff 唤醒；每个进程在 PCB（`Process::ipc_sem_refs`）中记录持有的信号量引用，无论正常退出还是触发 `#PF` 异常被杀，`reclaim_process_resources()` 都会自动归还引用并在计数归零时销毁信号量。
+- **跨进程共享内存（`sys_shm_open(key)`）**：按 `key` 分配或复用同一张 4 KiB 物理页帧，通过 `paging::map_user_shared_page()`（软件位 10 标记 `shared_entry`）映射到各进程独立页表的空闲虚拟地址；解除映射或进程退出/崩溃时仅拆表项不直接释放物理页帧，而是递减 IPC 引用计数，待最后一个进程退出归零后才归还物理页帧位图，保证零泄漏。
+- **实机验证程序 `/BIN/SYNC.ELF`**：在 Shell 中运行 `exec /BIN/SYNC.ELF /BIN/SYNC.ELF`（可并发 2~4 份），多个独立页表进程共享同一块 4 KiB 共享内存并在持锁期间主动让权，经真实阻塞/唤醒同步后共享余额精确一致，退出后物理页帧零泄漏。 [用户态跨进程同步程序](../../tests/fs/elf_sync.cpp)
+
 ## 银行存取款仿真与 QEMU 验证
 
 运行 `make test-sync` 在 100 Hz PIT 抢占调度下依次验证 5 组场景： [同步自检源码](../../tests/sync/sync_test.cpp)

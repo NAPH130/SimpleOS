@@ -12,9 +12,11 @@ constexpr size_t entries_per_table = page_size / sizeof(uint64_t);
 constexpr size_t max_levels = 5;
 constexpr uint64_t user_page_flags = page_present | page_user;
 constexpr uint64_t large_page = 1ull << 7;
-// 位 9 由软件使用。在本模块创建的表项中，它表示对应帧由页帧分配器提供。
+// 位 9/10 由软件使用：位 9 表示数据帧归本页表独占；位 10 表示跨进程共享数据帧（由 IPC 引用计数回收）。
 constexpr uint64_t owned_entry = 1ull << 9;
+constexpr uint64_t shared_entry = 1ull << 10;
 constexpr uint64_t owned_leaf_flags = user_page_flags | owned_entry;
+constexpr uint64_t shared_leaf_flags = user_page_flags | shared_entry;
 constexpr uint64_t owned_table_flags = user_page_flags | page_writable | owned_entry;
 
 struct PageTable {
@@ -98,9 +100,13 @@ bool find_user_path(const PageTable& table, uintptr_t address, PagePath& path) {
     }
 }
 
-bool find_owned_leaf(const PageTable& table, uintptr_t address, PagePath& path) {
-    return find_user_path(table, address, path) && path.shift == page_shift
-        && (path.last() & owned_leaf_flags) == owned_leaf_flags;
+bool find_managed_leaf(const PageTable& table, uintptr_t address, PagePath& path) {
+    if (!find_user_path(table, address, path) || path.shift != page_shift) {
+        return false;
+    }
+    const uint64_t leaf = path.last();
+    return (leaf & owned_leaf_flags) == owned_leaf_flags
+        || (leaf & shared_leaf_flags) == shared_leaf_flags;
 }
 
 uint64_t data_page_flags() {
@@ -292,6 +298,48 @@ bool map_user_page(uintptr_t root, uintptr_t virtual_address, UserPageAccess acc
     return true;
 }
 
+bool map_user_shared_page(uintptr_t root, uintptr_t virtual_address,
+                          uintptr_t physical_frame, UserPageAccess access) {
+    if (physical_frame == 0 || (physical_frame & (page_size - 1)) != 0) {
+        return false;
+    }
+    PageTable table;
+    PagePath path;
+    if (!page_table_for(root, read_cr4(), table) || !find_user_path(table, virtual_address, path)
+        || path.last() != 0) {
+        return false;
+    }
+
+    // 仅分配缺失的中间页表页；叶子直接指向外部共享物理页帧，不改动其已有内容。
+    uintptr_t tables[max_levels];
+    const size_t needed_tables = (path.shift - page_shift) / index_bits;
+    for (size_t index = 0; index < needed_tables; ++index) {
+        if (!mm::allocate_frame(tables[index])) {
+            release_frames(tables, index);
+            return false;
+        }
+        auto* contents = table.entries(tables[index]);
+        for (size_t word = 0; word < entries_per_table; ++word) {
+            contents[word] = 0;
+        }
+    }
+
+    uint64_t entry = physical_frame | shared_leaf_flags;
+    if (access == UserPageAccess::read_write) {
+        entry |= data_page_flags();
+    }
+    for (size_t index = 0; index < needed_tables; ++index) {
+        const unsigned shift = page_shift + index * index_bits;
+        table.entries(tables[index])[page_index(virtual_address, shift)] = entry;
+        entry = tables[index] | owned_table_flags;
+    }
+    path.last() = entry;
+    if (root == current_page_table_root()) {
+        invalidate_page(virtual_address);
+    }
+    return true;
+}
+
 bool unmap_user_page(uintptr_t virtual_address) {
     return unmap_user_page(current_page_table_root(), virtual_address);
 }
@@ -299,13 +347,16 @@ bool unmap_user_page(uintptr_t virtual_address) {
 bool unmap_user_page(uintptr_t root, uintptr_t virtual_address) {
     PageTable table;
     PagePath path;
-    if (!page_table_for(root, read_cr4(), table) || !find_owned_leaf(table, virtual_address, path)) {
+    if (!page_table_for(root, read_cr4(), table) || !find_managed_leaf(table, virtual_address, path)) {
         return false;
     }
 
     uintptr_t frames[max_levels];
     size_t count = 0;
-    frames[count++] = path.last() & page_address_mask;
+    const uint64_t leaf = path.last();
+    if ((leaf & owned_entry) != 0) {
+        frames[count++] = leaf & page_address_mask;
+    }
     path.last() = 0;
     for (size_t level = path.depth - 1; level != 0; --level) {
         uint64_t& parent = *path.slots[level - 1];
@@ -332,7 +383,7 @@ bool user_page_frame(uintptr_t virtual_address, uintptr_t& physical_address) {
 bool user_page_frame(uintptr_t root, uintptr_t virtual_address, uintptr_t& physical_address) {
     PageTable table;
     PagePath path;
-    if (!page_table_for(root, read_cr4(), table) || !find_owned_leaf(table, virtual_address, path)) {
+    if (!page_table_for(root, read_cr4(), table) || !find_managed_leaf(table, virtual_address, path)) {
         return false;
     }
     physical_address = path.last() & page_address_mask;

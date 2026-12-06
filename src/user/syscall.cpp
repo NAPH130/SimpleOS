@@ -14,6 +14,12 @@ intptr_t syscall1(uintptr_t number, uintptr_t argument) {
     return static_cast<intptr_t>(number);
 }
 
+intptr_t syscall2(uintptr_t number, uintptr_t arg1, uintptr_t arg2) {
+    asm volatile("int %1" : "+a"(number) : "i"(X86_64_VECTOR_SYSCALL),
+                 "D"(arg1), "S"(arg2) : "memory", "cc");
+    return static_cast<intptr_t>(number);
+}
+
 }
 
 intptr_t user::sys_write(int fd, const void* buffer, size_t size) {
@@ -53,4 +59,25 @@ uint32_t user::sys_get_pid() {
 uint64_t user::sys_get_ticks() {
     const intptr_t result = syscall0(abi::syscall::get_ticks);
     return result > 0 ? static_cast<uint64_t>(result) : 0;
+}
+
+intptr_t user::sys_sem_open(uint32_t key, uint32_t initial_count) {
+    return syscall2(abi::syscall::sem_open, key, initial_count);
+}
+
+intptr_t user::sys_sem_wait(intptr_t sem_id) {
+    return syscall1(abi::syscall::sem_wait, static_cast<uintptr_t>(sem_id));
+}
+
+intptr_t user::sys_sem_signal(intptr_t sem_id) {
+    return syscall1(abi::syscall::sem_signal, static_cast<uintptr_t>(sem_id));
+}
+
+intptr_t user::sys_sem_close(intptr_t sem_id) {
+    return syscall1(abi::syscall::sem_close, static_cast<uintptr_t>(sem_id));
+}
+
+void* user::sys_shm_open(uint32_t key) {
+    const intptr_t result = syscall1(abi::syscall::shm_open, key);
+    return result > 0 ? reinterpret_cast<void*>(result) : nullptr;
 }

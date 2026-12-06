@@ -2,6 +2,7 @@
 #include <arch/x86_64/paging.hpp>
 #include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
+#include <kernel/ipc.hpp>
 #include <kernel/syscall.hpp>
 #include <mm/address_space.hpp>
 #include <task/process.hpp>
@@ -47,6 +48,47 @@ intptr_t release(uintptr_t address) {
     return space->release_user(address) ? 0 : abi::syscall::invalid_argument;
 }
 
+intptr_t sem_open(uint32_t key, uint32_t initial_count) {
+    task::Process* proc = task::current_process();
+    if (proc == nullptr) {
+        return abi::syscall::permission_denied;
+    }
+    return kernel::ipc::sem_open(*proc, key, initial_count);
+}
+
+intptr_t sem_wait(intptr_t sem_id) {
+    task::Process* proc = task::current_process();
+    if (proc == nullptr) {
+        return abi::syscall::permission_denied;
+    }
+    return kernel::ipc::sem_wait(*proc, sem_id);
+}
+
+intptr_t sem_signal(intptr_t sem_id) {
+    task::Process* proc = task::current_process();
+    if (proc == nullptr) {
+        return abi::syscall::permission_denied;
+    }
+    return kernel::ipc::sem_signal(*proc, sem_id);
+}
+
+intptr_t sem_close(intptr_t sem_id) {
+    task::Process* proc = task::current_process();
+    if (proc == nullptr) {
+        return abi::syscall::permission_denied;
+    }
+    return kernel::ipc::sem_close(*proc, sem_id);
+}
+
+intptr_t shm_open(uint32_t key) {
+    auto* space = task::current_address_space();
+    if (space == nullptr) {
+        return abi::syscall::permission_denied;
+    }
+    uintptr_t vaddr = 0;
+    return kernel::ipc::shm_open(*space, key, vaddr);
+}
+
 }
 
 void dispatch(x86_64::TrapFrame& frame) {
@@ -78,6 +120,21 @@ void dispatch(x86_64::TrapFrame& frame) {
             return;
         case abi::syscall::get_ticks:
             frame.rax = drivers::pit::ticks();
+            return;
+        case abi::syscall::sem_open:
+            frame.rax = sem_open(static_cast<uint32_t>(frame.rdi), static_cast<uint32_t>(frame.rsi));
+            return;
+        case abi::syscall::sem_wait:
+            frame.rax = sem_wait(static_cast<intptr_t>(frame.rdi));
+            return;
+        case abi::syscall::sem_signal:
+            frame.rax = sem_signal(static_cast<intptr_t>(frame.rdi));
+            return;
+        case abi::syscall::sem_close:
+            frame.rax = sem_close(static_cast<intptr_t>(frame.rdi));
+            return;
+        case abi::syscall::shm_open:
+            frame.rax = shm_open(static_cast<uint32_t>(frame.rdi));
             return;
         default:
             frame.rax = abi::syscall::not_implemented;

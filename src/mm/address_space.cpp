@@ -1,5 +1,6 @@
 #include <arch/x86_64/cpu.hpp>
 #include <kernel/console.hpp>
+#include <kernel/ipc.hpp>
 #include <mm/address_space.hpp>
 #include <mm/memory.hpp>
 #include <new>
@@ -22,6 +23,7 @@ struct AddressSpace::Region {
     size_t size; // 对齐后的字节数。
     Region* next;
     bool user_allocation;
+    uint32_t shm_slot; // kernel::ipc::invalid_shm_slot 表示普通私有页，其余表示共享内存槽号。
 };
 
 AddressSpace::AddressSpace(uintptr_t begin, uintptr_t end, uintptr_t root, Mode mode)
@@ -125,12 +127,44 @@ bool AddressSpace::map_fixed(uintptr_t virtual_address, size_t bytes, paging::Us
             return false;
         }
     }
-    *slot = ::new (storage) Region{virtual_address, size, *slot, false};
+    *slot = ::new (storage) Region{virtual_address, size, *slot, false, kernel::ipc::invalid_shm_slot};
     return true;
 }
 
 bool AddressSpace::allocate_user(size_t bytes, uintptr_t& virtual_address) {
     return allocate_region(bytes, paging::UserPageAccess::read_write, true, virtual_address);
+}
+
+bool AddressSpace::map_shared_user(uintptr_t physical_frame, uint32_t shm_slot,
+                                   uintptr_t& virtual_address) {
+    if (mode_ == Mode::invalid || physical_frame == 0 || (physical_frame & page_mask) != 0) {
+        return false;
+    }
+    const size_t size = paging::page_size;
+
+    uintptr_t begin = begin_;
+    uintptr_t address = 0;
+    Region** slot = &regions_;
+    while (*slot != nullptr && !paging::find_user_range(root_, begin, (*slot)->base, size, address)) {
+        begin = (*slot)->base + (*slot)->size;
+        slot = &(*slot)->next;
+    }
+    if (*slot == nullptr && !paging::find_user_range(root_, begin, end_, size, address)) {
+        return false;
+    }
+
+    auto* storage = kmalloc(sizeof(Region));
+    if (storage == nullptr) {
+        return false;
+    }
+    if (!paging::map_user_shared_page(root_, address, physical_frame, paging::UserPageAccess::read_write)) {
+        kfree(storage);
+        return false;
+    }
+
+    *slot = ::new (storage) Region{address, size, *slot, true, shm_slot};
+    virtual_address = address;
+    return true;
 }
 
 bool AddressSpace::allocate_region(size_t bytes, paging::UserPageAccess access,
@@ -167,7 +201,7 @@ bool AddressSpace::allocate_region(size_t bytes, paging::UserPageAccess access,
         }
     }
 
-    *slot = ::new (storage) Region{address, size, *slot, user_allocation};
+    *slot = ::new (storage) Region{address, size, *slot, user_allocation, kernel::ipc::invalid_shm_slot};
     virtual_address = address;
     return true;
 }
@@ -191,9 +225,13 @@ bool AddressSpace::release_region(uintptr_t virtual_address, bool user_only) {
     }
 
     Region* record = *slot;
+    const uint32_t shm_slot = record->shm_slot;
     unmap_range(record->base, record->base + record->size);
     *slot = record->next;
     kfree(record);
+    if (shm_slot != kernel::ipc::invalid_shm_slot) {
+        kernel::ipc::shm_release_slot(shm_slot);
+    }
     return true;
 }
 

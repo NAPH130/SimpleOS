@@ -51,6 +51,9 @@ void write_cr3(uintptr_t value);
                                  uintptr_t& physical_address);
 [[nodiscard]] bool map_user_page(uintptr_t root, uintptr_t virtual_address, UserPageAccess access,
                                  uintptr_t& physical_address);
+// 将外部已分配的物理页帧以共享方式映射到指定用户页表（不清空内容，unmap 时仅拆表项不释放该数据帧）。
+[[nodiscard]] bool map_user_shared_page(uintptr_t root, uintptr_t virtual_address,
+                                        uintptr_t physical_frame, UserPageAccess access);
 
 // 删除 map_user_page 建立的映射，归还数据页和空的自有页表页。
 // 调用方须先结束用户访问，并遵循同样的串行与单 CPU 约定。

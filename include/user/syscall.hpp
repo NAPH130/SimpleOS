@@ -24,4 +24,13 @@ void sys_yield();
 // 查询自定时器初始化以来的全局时钟滴答数。
 [[nodiscard]] uint64_t sys_get_ticks();
 
+// 跨进程内核信号量（P/V 原语）：按整数 key 打开或创建信号量，返回非负句柄或负错误码。
+[[nodiscard]] intptr_t sys_sem_open(uint32_t key, uint32_t initial_count);
+[[nodiscard]] intptr_t sys_sem_wait(intptr_t sem_id);
+[[nodiscard]] intptr_t sys_sem_signal(intptr_t sem_id);
+[[nodiscard]] intptr_t sys_sem_close(intptr_t sem_id);
+
+// 跨进程共享内存：按整数 key 映射同一张 4 KiB 共享物理页帧到当前进程地址空间，失败返回 nullptr。
+[[nodiscard]] void* sys_shm_open(uint32_t key);
+
 }

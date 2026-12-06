@@ -3,6 +3,7 @@
 #include <arch/x86_64/paging.hpp>
 #include <drivers/pic.hpp>
 #include <kernel/console.hpp>
+#include <kernel/ipc.hpp>
 #include <mm/address_space.hpp>
 #include <mm/memory.hpp>
 #include <task/process.hpp>
@@ -132,6 +133,7 @@ Process* create_kernel_thread(const char* name, KernelThreadEntry entry, void* a
 }
 
 void reclaim_process_resources(Process& process) {
+    kernel::ipc::cleanup_process(process);
     if (!process.address_space.destroy()) {
         kprintf_log(LogLevel::ERROR, "Cannot destroy scheduled process address space.\n");
         x86_64::halt();
