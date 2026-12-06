@@ -20,7 +20,7 @@ flowchart LR
 
 ## FAT32 树形文件系统
 
-FAT32 呈现“**外树内链**”两层结构：对外是以 `root_cluster`（通常为簇 `2`）为根的多级树形目录，对内是以 FAT 表串接数据簇的隐式链表。 [FAT32 实现](../../src/fs/fat32.cpp)
+FAT32 呈现“**外树内链**”两层结构：对外是以 `root_cluster`（通常为簇 `2`）为根的多级树形目录，对内是以 FAT 表串接数据簇的隐式链表；实现按单一职责拆分为卷/簇链、目录、文件读写与调试输出四个子模块。 [内部公共定义](../../src/fs/fat32_internal.hpp) · [卷与簇链](../../src/fs/fat32_volume.cpp) · [目录与路径](../../src/fs/fat32_dir.cpp) · [文件读写与 VFS](../../src/fs/fat32_file.cpp) · [调试展示](../../src/fs/fat32_dump.cpp)
 
 1. **卷头挂载（`fat32::mount()`）**：读取 LBA 0 的 512 字节 BPB（`BootSector`，编译期 `static_assert` 校验尺寸），核对 `0xaa55` 签名、`bytes_per_sector == 512`、2 的幂次 `sectors_per_cluster` 与 `fat_size_32`，计算 `first_fat_lba` 和 `first_data_lba`。
 2. **树形路径查找（`fat32::lookup()`）**：按 `/` 切分路径分量（大小写不敏感 8.3 短文件名匹配），从根簇逐级扫描 32 字节目录项（跳过已删除项 `0xe5`、卷标与长文件名项，沿目录自身簇链继续翻页），支持任意层级子目录（如 `/DOCS/NOTE.TXT`、`/BIN/HELLO.ELF`）。

@@ -26,7 +26,8 @@ SOURCES := src/boot/boot.cpp src/kernel/main.cpp src/kernel/console.cpp src/kern
     src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp \
     src/arch/x86_64/paging.cpp src/arch/x86_64/trap.cpp src/mm/physical_frames.cpp \
     src/mm/address_space.cpp src/mm/kernel_heap.cpp src/sync/primitives.cpp \
-    src/fs/fat32.cpp src/loader/elf.cpp src/gui/desktop.cpp \
+    src/fs/fat32_volume.cpp src/fs/fat32_dir.cpp src/fs/fat32_file.cpp src/fs/fat32_dump.cpp \
+    src/loader/elf.cpp src/gui/desktop.cpp \
     src/task/process.cpp src/task/scheduler.cpp
 ASM_SOURCES := src/boot/entry.S src/arch/x86_64/trap_entry.S src/arch/x86_64/gdt_load.S \
     src/arch/x86_64/enter_user_mode.S src/arch/x86_64/switch_to.S
