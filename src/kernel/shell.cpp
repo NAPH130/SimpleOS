@@ -202,7 +202,7 @@ void cmd_echo(int argc, char* argv[]) {
             }
         }
         payload[pos++] = '\n';
-        if (!fs::fat32::write_file(target, payload, pos)) {
+        if (!fs::write_file(target, payload, pos)) {
             kprintf("echo: cannot write %s (use 8.3 name)\n", target);
             return;
         }
@@ -311,7 +311,7 @@ void cmd_touch(const char* arg) {
     if (fs::fat32::lookup(target, existing)) {
         return; // 已存在时按 POSIX touch 语义保持不变。
     }
-    if (!fs::fat32::create_file(target)) {
+    if (!fs::create_file(target)) {
         kprintf("touch: cannot create %s (use 8.3 name)\n", target);
         return;
     }
@@ -332,7 +332,7 @@ void cmd_mkdir(const char* arg) {
         kprintf("mkdir: invalid path\n");
         return;
     }
-    if (!fs::fat32::create_directory(target)) {
+    if (!fs::create_directory(target)) {
         kprintf("mkdir: cannot create %s (exists or invalid 8.3 name)\n", target);
         return;
     }
@@ -357,7 +357,7 @@ void cmd_rm(const char* arg) {
         kprintf("rm: cannot remove current working directory\n");
         return;
     }
-    if (!fs::fat32::remove(target)) {
+    if (!fs::remove(target)) {
         kprintf("rm: cannot remove %s (not found or non-empty dir)\n", target);
         return;
     }

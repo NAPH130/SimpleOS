@@ -1583,7 +1583,7 @@ void commit_tab_edit() {
         payload[p++] = '\n';
     }
     tab_editing = false;
-    if (fs::fat32::write_file(tab.path, payload, p)) {
+    if (fs::write_file(tab.path, payload, p)) {
         set_tab_status("Saved to FAT32: ", tab.path);
         debug_log("GUI save file: %s (%u B)", tab.path, static_cast<unsigned>(p));
     } else {
@@ -1647,7 +1647,7 @@ void confirm_delete_selected() {
     char target[128]{};
     build_child_path(fm_entries[fm_selected].name, target);
     fm_mode = FmMode::browse;
-    if (fs::fat32::remove(target)) {
+    if (fs::remove(target)) {
         set_fm_status("Deleted: ", target);
     } else {
         set_fm_status("Delete failed (not empty?): ", target);
@@ -1765,8 +1765,8 @@ void handle_files_pane_key(char key) {
                 char target[128]{};
                 build_child_path(fm_input, target);
                 const bool ok = (mode == FmMode::new_file)
-                    ? fs::fat32::create_file(target)
-                    : fs::fat32::create_directory(target);
+                    ? fs::create_file(target)
+                    : fs::create_directory(target);
                 if (ok) {
                     set_fm_status(mode == FmMode::new_file ? "Created: " : "Mkdir: ", fm_input);
                     reload_entries_and_select(fm_input);

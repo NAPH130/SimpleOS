@@ -6,7 +6,7 @@ SimpleOS 通过 **ATA PIO 磁盘驱动 → FAT32 树形文件系统 → ELF64 �
 flowchart LR
     A["QEMU IDE 主盘 fat32.img"] --> B["ATA PIO 驱动（0x1f0，LBA28 扇区读取）"]
     B --> C["FAT32 树形文件系统（BPB + FAT 簇链 + 目录树）"]
-    C --> D["fs::file_size / fs::read_file"]
+    C --> D["VFS: fs::file_size / read_file / create / write_file / remove"]
     D --> E["ELF64 解析与装载（Elf64Ehdr + PT_LOAD → AddressSpace::map_fixed）"]
     E --> F["调度器运行 Ring 3 用户进程并回收全部页帧"]
 ```
@@ -26,8 +26,7 @@ FAT32 呈现“**外树内链**”两层结构：对外是以 `root_cluster`（�
 2. **树形路径查找（`fat32::lookup()`）**：按 `/` 切分路径分量（大小写不敏感 8.3 短文件名匹配），从根簇逐级扫描 32 字节目录项（跳过已删除项 `0xe5`、卷标与长文件名项，沿目录自身簇链继续翻页），支持任意层级子目录（如 `/DOCS/NOTE.TXT`、`/BIN/HELLO.ELF`）。
 3. **结构展示、VFS 读取与读写管理**：
    - `dump_volume_info()`、`dump_directory_tree()`、`list_entries()` 与 `dump_file_structure()` 分别提供 BPB 头信息、目录树、GUI 文件列表数据与指定文件的 FAT 簇链；
-   - `fs::file_size()` 与 `fs::read_file()` 按任意偏移跳过前置簇并跨簇/跨扇区拼装文件内容；
-   - `create_file()`、`create_directory()`（自动写入 `.` 与 `..`）、`write_file()`（释放旧簇链、分配新簇链并同步更新 FAT1/FAT2 与目录项）及 `remove()`（校验空目录、回收簇链并写 `0xe5` 删除标记）为 GUI 文件管理器和 Shell 的 `touch`/`mkdir`/`rm`/`echo >` 提供持久化磁盘读写能力。
+   - `fs::file_size()`、`fs::read_file()`、`fs::create_file()`、`fs::create_directory()`、`fs::write_file()` 与 `fs::remove()` 作为统一 VFS 读写接口屏蔽底层 FAT32 细节，为 ELF64 装载器、GUI 文件管理器和 Shell 的 `cat`/`touch`/`mkdir`/`rm`/`echo >` 提供持久化磁盘访问能力（其中 `create_directory()` 自动写入 `.` 与 `..`，`write_file()` 释放旧簇链、分配新簇链并同步更新 FAT1/FAT2 与目录项，`remove()` 校验空目录、回收簇链并写 `0xe5` 删除标记）。
 
 ## ELF64 解析与装载
 

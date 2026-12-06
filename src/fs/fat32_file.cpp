@@ -309,4 +309,20 @@ bool read_file(const char* path, size_t offset, void* buffer,
     return true;
 }
 
+bool create_file(const char* path) {
+    return fat32::create_file(path);
+}
+
+bool create_directory(const char* path) {
+    return fat32::create_directory(path);
+}
+
+bool write_file(const char* path, const void* data, size_t size) {
+    return fat32::write_file(path, data, size);
+}
+
+bool remove(const char* path) {
+    return fat32::remove(path);
+}
+
 }
