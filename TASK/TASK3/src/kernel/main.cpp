@@ -1,6 +1,8 @@
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/paging.hpp>
+#include <arch/x86_64/trap.hpp>
 #include <boot/boot.hpp>
+#include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/console.hpp>
 #include <mm/address_space.hpp>
@@ -170,6 +172,26 @@ extern "C" [[noreturn]] void kernel_main() {
             static_cast<void*>(__data_start), static_cast<void*>(__data_end));
     kprintf("  .bss    [%p, %p)\n",
             static_cast<void*>(__bss_start), static_cast<void*>(__bss_end));
+
+    // 安装高半区正式 GDT/TSS 与 IDT，验证 int3 断点返回及 100 Hz PIC/PIT 硬件时钟中断。
+    x86_64::initialize_traps();
+    const uint64_t before_bp = x86_64::breakpoint_count();
+    asm volatile("int3" ::: "memory");
+    if (x86_64::breakpoint_count() != before_bp + 1) {
+        fail("GDT/TSS/IDT #BP self-test failed.");
+    }
+    kprintf_log(LogLevel::INFO, "[OK] GDT/TSS/IDT loaded and #BP (int3) self-test passed.\n");
+
+    if (!drivers::pit::init(100)) {
+        fail("PIC/PIT timer initialization failed.");
+    }
+    x86_64::enable_interrupts();
+    while (drivers::pit::ticks() < 5) {
+        x86_64::halt_once();
+    }
+    x86_64::disable_interrupts();
+    kprintf_log(LogLevel::INFO, "[OK] PIC/PIT (100 Hz) hardware IRQ 0 self-test passed (ticks=%u).\n",
+                static_cast<unsigned>(drivers::pit::ticks()));
 
     if (!boot::initialize_physical_memory()) {
         fail("Physical memory initialization failed.");

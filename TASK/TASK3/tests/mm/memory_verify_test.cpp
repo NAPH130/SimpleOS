@@ -1,5 +1,6 @@
 #include <arch/x86_64/cpu.hpp>
 #include <arch/x86_64/paging.hpp>
+#include <arch/x86_64/trap.hpp>
 #include <boot/boot.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/console.hpp>
@@ -374,6 +375,7 @@ extern "C" [[noreturn]] void kernel_main() {
 
     check(boot::boot_protocol_valid() && boot::initialize_physical_memory(),
           "BootInfo or physical memory initialization failed.");
+    x86_64::initialize_traps();
 
     const auto initial = mm::memory_stats();
     kprintf_log(LogLevel::INFO, "Managed RAM: %u frames (%u MiB), used=%u, free=%u\n",

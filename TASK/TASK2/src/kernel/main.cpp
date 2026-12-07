@@ -1,5 +1,7 @@
 #include <arch/x86_64/cpu.hpp>
+#include <arch/x86_64/trap.hpp>
 #include <boot/boot.hpp>
+#include <drivers/pit.hpp>
 #include <drivers/serial.hpp>
 #include <kernel/console.hpp>
 #include <stdint.h>
@@ -72,6 +74,29 @@ extern "C" [[noreturn]] void kernel_main() {
     kprintf("  E820 usable = %u region(s), %u MiB\n",
             static_cast<unsigned>(info->memory_region_count),
             static_cast<unsigned>(usable_mib));
+
+    // 安装高半区正式 GDT/TSS 与 IDT，并通过 int3 验证软件断点异常与 iretq 返回路径。
+    x86_64::initialize_traps();
+    const uint64_t before_bp = x86_64::breakpoint_count();
+    asm volatile("int3" ::: "memory");
+    if (x86_64::breakpoint_count() != before_bp + 1) {
+        kprintf_log(LogLevel::ERROR, "GDT/TSS/IDT #BP self-test failed.\n");
+        x86_64::halt();
+    }
+    kprintf_log(LogLevel::INFO, "[OK] GDT/TSS/IDT loaded and #BP (int3) self-test passed.\n");
+
+    // 初始化 8259A PIC 与 100 Hz 8254 PIT 周期定时器，开中断等待 5 次真实 IRQ 0 滴答。
+    if (!drivers::pit::init(100)) {
+        kprintf_log(LogLevel::ERROR, "PIC/PIT timer initialization failed.\n");
+        x86_64::halt();
+    }
+    x86_64::enable_interrupts();
+    while (drivers::pit::ticks() < 5) {
+        x86_64::halt_once();
+    }
+    x86_64::disable_interrupts();
+    kprintf_log(LogLevel::INFO, "[OK] PIC/PIT (100 Hz) hardware IRQ 0 self-test passed (ticks=%u).\n",
+                static_cast<unsigned>(drivers::pit::ticks()));
 
     kprintf_log(LogLevel::INFO, "kprintf check: str=%s, dec=%d, hex=0x%x, pct=100%%\n",
                 "ok", -42, 0x2026u);

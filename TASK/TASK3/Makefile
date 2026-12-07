@@ -7,7 +7,7 @@ LD := ld
 OBJCOPY := objcopy
 BUILD := build
 
-# 最小内核 + 内存模块编译参数：freestanding C++17、高半区 kernel 代码模型、禁用 red zone。
+# 最小内核 + 中断模块 + 内存模块编译参数：freestanding C++17、高半区 kernel 代码模型、禁用 red zone。
 CXXFLAGS := -std=c++17 -Wall -Wextra -Werror -O2 -g -ffreestanding \
     -fno-exceptions -fno-rtti -fno-stack-protector -fno-pie -fno-pic \
     -m64 -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -Iinclude
@@ -18,10 +18,11 @@ STAGE1_BIN := $(BUILD)/boot/stage1.bin
 STAGE2_BIN := $(BUILD)/boot/stage2.bin
 IMAGE := $(BUILD)/simpleos-mm.img
 
-SOURCES := src/boot/boot.cpp src/drivers/serial.cpp src/kernel/console.cpp src/kernel/main.cpp \
+SOURCES := src/boot/boot.cpp src/drivers/serial.cpp src/drivers/pic.cpp src/drivers/pit.cpp \
+    src/arch/x86_64/gdt.cpp src/arch/x86_64/idt.cpp src/arch/x86_64/trap.cpp \
     src/arch/x86_64/paging.cpp src/mm/physical_frames.cpp src/mm/kernel_heap.cpp \
-    src/mm/address_space.cpp
-ASM_SOURCES := src/boot/entry.S
+    src/mm/address_space.cpp src/kernel/console.cpp src/kernel/main.cpp
+ASM_SOURCES := src/boot/entry.S src/arch/x86_64/gdt_load.S src/arch/x86_64/trap_entry.S
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
     $(patsubst src/%.S,$(BUILD)/%.o,$(ASM_SOURCES))
 
@@ -31,8 +32,13 @@ FRAME_TEST_IMG := $(BUILD)/tests/frames.img
 VERIFY_TEST_OBJECT := $(BUILD)/tests/mm/memory_verify_test.o
 VERIFY_TEST_ELF := $(BUILD)/tests/memory-verify.elf
 VERIFY_TEST_IMG := $(BUILD)/tests/memory-verify.img
+TRAP_TESTS := ud pf df
+TRAP_TEST_OBJECTS := $(TRAP_TESTS:%=$(BUILD)/tests/trap/%_test.o)
+TRAP_TEST_ELFS := $(TRAP_TESTS:%=$(BUILD)/tests/trap-%.elf)
+TRAP_TEST_IMGS := $(TRAP_TEST_ELFS:.elf=.img)
+TRAP_TEST_TARGETS := $(addprefix test-,$(TRAP_TESTS))
 
-.PHONY: all build run run-verify test test-console test-boot test-frames test-verify clean
+.PHONY: all build run run-verify test test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS) clean
 all: build
 build: $(IMAGE)
 
@@ -56,7 +62,7 @@ $(STAGE2_BIN): $(BUILD)/boot/stage2_entry.o $(BUILD)/boot/stage2.o boot/stage2.l
 	$(LD) -m elf_i386 -nostdlib --no-warn-rwx-segments -T boot/stage2.ld $(BUILD)/boot/stage2_entry.o $(BUILD)/boot/stage2.o -o $(BUILD)/boot/stage2.elf
 	$(OBJCOPY) -O binary $(BUILD)/boot/stage2.elf $@
 
-# ── 64 位内核与内存模块编译 ──
+# ── 64 位内核、中断模块与内存模块编译 ──
 $(BUILD)/%.o: src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
@@ -69,18 +75,21 @@ $(BUILD)/tests/%_test.o: tests/%_test.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
--include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) $(VERIFY_TEST_OBJECT:.o=.d)
+-include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) \
+    $(VERIFY_TEST_OBJECT:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
 
 $(BUILD)/kernel.elf: $(OBJECTS)
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
 $(VERIFY_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(VERIFY_TEST_OBJECT)
-$(BUILD)/kernel.elf $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF): linker.ld Makefile
+$(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
+$(BUILD)/kernel.elf $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 $(IMAGE): $(BUILD)/kernel.elf
 $(FRAME_TEST_IMG): $(FRAME_TEST_ELF)
 $(VERIFY_TEST_IMG): $(VERIFY_TEST_ELF)
-$(IMAGE) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
+$(TRAP_TEST_IMGS): $(BUILD)/tests/trap-%.img: $(BUILD)/tests/trap-%.elf
+$(IMAGE) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
 	python3 scripts/make-boot-img.py $(STAGE1_BIN) $(STAGE2_BIN) $(filter %.elf,$^) $@
 
 run: build
@@ -107,7 +116,10 @@ test-frames: $(FRAME_TEST_IMG)
 test-verify: $(VERIFY_TEST_IMG)
 	sh scripts/test-boot.sh verify $(BUILD)
 
-test: test-console test-boot test-frames test-verify
+$(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.img
+	sh scripts/test-boot.sh $* $(BUILD)
+
+test: test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS)
 
 clean:
 	rm -rf $(BUILD)
