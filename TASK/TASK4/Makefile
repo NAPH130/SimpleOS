@@ -36,6 +36,9 @@ SCHED_TEST_OBJECTS := $(SCHED_TESTS:%=$(BUILD)/tests/scheduler/%_test.o)
 SCHED_TEST_ELFS := $(SCHED_TESTS:%=$(BUILD)/tests/sched-%.elf)
 SCHED_TEST_IMGS := $(SCHED_TEST_ELFS:.elf=.img)
 SCHED_TEST_TARGETS := test-sched-coop test-sched-preempt
+MLFQ_TEST_OBJECT := $(BUILD)/tests/scheduler/mlfq_test.o
+MLFQ_TEST_ELF := $(BUILD)/tests/mlfq.elf
+MLFQ_TEST_IMG := $(BUILD)/tests/mlfq.img
 
 FRAME_TEST_OBJECT := $(BUILD)/tests/mm/frames_test.o
 FRAME_TEST_ELF := $(BUILD)/tests/frames.elf
@@ -49,7 +52,7 @@ TRAP_TEST_ELFS := $(TRAP_TESTS:%=$(BUILD)/tests/trap-%.elf)
 TRAP_TEST_IMGS := $(TRAP_TEST_ELFS:.elf=.img)
 TRAP_TEST_TARGETS := $(addprefix test-,$(TRAP_TESTS))
 
-.PHONY: all build run run-verify test test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
+.PHONY: all build run run-verify run-mlfq test test-console test-boot test-frames test-verify test-mlfq $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) clean
 all: build
 build: $(IMAGE)
 
@@ -95,7 +98,7 @@ $(BUILD)/user/%.o: src/user/%.cpp
 	$(CXX) $(USER_CXXFLAGS) -MMD -MP -c $< -o $@
 
 -include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(SCHED_USER_OBJECTS:.o=.d) \
-    $(SCHED_TEST_OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) \
+    $(SCHED_TEST_OBJECTS:.o=.d) $(MLFQ_TEST_OBJECT:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) \
     $(VERIFY_TEST_OBJECT:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
 
 $(BUILD)/tests/scheduler/sched_user.bin: $(SCHED_USER_OBJECTS) tests/scheduler/sched_user.ld Makefile
@@ -108,16 +111,18 @@ $(BUILD)/kernel.elf: $(OBJECTS)
 $(SCHED_TEST_ELFS): $(BUILD)/tests/sched-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/scheduler/%_test.o $(BUILD)/tests/scheduler/sched_user_blob.o
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
 $(VERIFY_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(VERIFY_TEST_OBJECT)
+$(MLFQ_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(MLFQ_TEST_OBJECT)
 $(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
-$(BUILD)/kernel.elf $(SCHED_TEST_ELFS) $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
+$(BUILD)/kernel.elf $(SCHED_TEST_ELFS) $(MLFQ_TEST_ELF) $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 $(IMAGE): $(BUILD)/kernel.elf
 $(SCHED_TEST_IMGS): $(BUILD)/tests/sched-%.img: $(BUILD)/tests/sched-%.elf
 $(FRAME_TEST_IMG): $(FRAME_TEST_ELF)
 $(VERIFY_TEST_IMG): $(VERIFY_TEST_ELF)
+$(MLFQ_TEST_IMG): $(MLFQ_TEST_ELF)
 $(TRAP_TEST_IMGS): $(BUILD)/tests/trap-%.img: $(BUILD)/tests/trap-%.elf
-$(IMAGE) $(SCHED_TEST_IMGS) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
+$(IMAGE) $(SCHED_TEST_IMGS) $(MLFQ_TEST_IMG) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
 	python3 scripts/make-boot-img.py $(STAGE1_BIN) $(STAGE2_BIN) $(filter %.elf,$^) $@
 
 run: build
@@ -126,6 +131,10 @@ run: build
 
 run-verify: $(VERIFY_TEST_IMG)
 	qemu-system-x86_64 -drive file=$(VERIFY_TEST_IMG),format=raw,if=ide,index=0,file.locking=off \
+	    -boot c -m 128M -display none -serial stdio -monitor none -no-reboot
+
+run-mlfq: $(MLFQ_TEST_IMG)
+	qemu-system-x86_64 -drive file=$(MLFQ_TEST_IMG),format=raw,if=ide,index=0,file.locking=off \
 	    -boot c -m 128M -display none -serial stdio -monitor none -no-reboot
 
 $(BUILD)/tests/console_test: tests/console/console_test.cpp src/kernel/console.cpp include/kernel/console.hpp include/drivers/serial.hpp
@@ -150,10 +159,13 @@ test-sched-coop: $(BUILD)/tests/sched-coop.img
 test-sched-preempt: $(BUILD)/tests/sched-preempt.img
 	sh scripts/test-boot.sh sched-preempt $(BUILD)
 
+test-mlfq: $(MLFQ_TEST_IMG)
+	sh scripts/test-boot.sh mlfq $(BUILD)
+
 $(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.img
 	sh scripts/test-boot.sh $* $(BUILD)
 
-test: test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
+test: test-console test-boot test-frames test-verify test-mlfq $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS)
 
 clean:
 	rm -rf $(BUILD)

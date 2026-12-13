@@ -37,6 +37,10 @@ case "$scenario" in
         image=$build_dir/tests/fs-elf.img
         log=$build_dir/tests/fs-elf.log
         ;;
+    fat32)
+        image=$build_dir/tests/fat32-demo.img
+        log=$build_dir/tests/fat32-demo.log
+        ;;
     ud|pf|df)
         image=$build_dir/tests/trap-$scenario.img
         log=$build_dir/tests/trap-$scenario.log
@@ -63,6 +67,21 @@ elif [ "$scenario" = fs ]; then
         -drive file="$build_dir/tests/fat32.img",format=raw,if=ide,index=1,file.locking=off \
         -boot c -m 128M -display none -serial file:"$log" -monitor none -no-reboot \
         || status=$?
+elif [ "$scenario" = fat32 ]; then
+    cp "$build_dir/tests/fat32.img" "$build_dir/tests/fat32-demo-disk.img"
+    status_file="${log}.status"
+    rm -f "$status_file"
+    {
+        s=0
+        timeout 3s qemu-system-x86_64 \
+            -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
+            -drive file="$build_dir/tests/fat32-demo-disk.img",format=raw,if=ide,index=1 \
+            -boot c -m 128M -display none -serial stdio -monitor none -no-reboot \
+            < /dev/null || s=$?
+        printf '%s\n' "$s" > "$status_file"
+    } | stdbuf -o0 tee "$log"
+    status=$(cat "$status_file")
+    rm -f "$status_file"
 else
     timeout 5s qemu-system-x86_64 \
         -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
@@ -188,6 +207,27 @@ case "$scenario" in
         fi
         cat "$log"
         echo "FAT32 and ELF64 loader test passed."
+        exit 0
+        ;;
+    fat32)
+        for pattern in \
+            "/DEMO/HELLO.TXT" \
+            "/DEMO/DOCS/GUIDE.TXT" \
+            "/DEMO/LOGS/BOOT.LOG" \
+            "/PROJECT/DATA.BIN" \
+            "FAT32 directory and cluster-chain demo passed."; do
+            if ! grep -q "$pattern" "$log"; then
+                echo "Missing expected FAT32 demo output ($pattern):" >&2
+                cat "$log" >&2
+                exit 1
+            fi
+        done
+        if grep -q 'ERROR' "$log"; then
+            echo "Unexpected ERROR log in FAT32 demo:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        echo "FAT32 directory and cluster-chain demo test passed."
         exit 0
         ;;
     frames)

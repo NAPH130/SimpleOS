@@ -25,6 +25,10 @@ case "$scenario" in
         image=$build_dir/tests/sched-preempt.img
         log=$build_dir/tests/sched-preempt.log
         ;;
+    mlfq)
+        image=$build_dir/tests/mlfq.img
+        log=$build_dir/tests/mlfq-test.log
+        ;;
     ud|pf|df)
         image=$build_dir/tests/trap-$scenario.img
         log=$build_dir/tests/trap-$scenario.log
@@ -36,11 +40,27 @@ case "$scenario" in
 esac
 
 # 内核完成测试后停机等待，timeout 退出码 124 表示按预期停机而非异常退出/重启。
+# 对 mlfq 演示使用 -serial stdio | tee，让控制台按内核执行进度实时流式输出而不是结束后再 cat。
 status=0
-timeout 5s qemu-system-x86_64 \
-    -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
-    -boot c -m 128M -display none -serial file:"$log" -monitor none -no-reboot \
-    || status=$?
+if [ "$scenario" = mlfq ]; then
+    status_file="${log}.status"
+    rm -f "$status_file"
+    {
+        s=0
+        timeout 3s qemu-system-x86_64 \
+            -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
+            -boot c -m 128M -display none -serial stdio -monitor none -no-reboot \
+            < /dev/null || s=$?
+        printf '%s\n' "$s" > "$status_file"
+    } | stdbuf -o0 tee "$log"
+    status=$(cat "$status_file")
+    rm -f "$status_file"
+else
+    timeout 5s qemu-system-x86_64 \
+        -drive file="$image",format=raw,if=ide,index=0,file.locking=off \
+        -boot c -m 128M -display none -serial file:"$log" -monitor none -no-reboot \
+        || status=$?
+fi
 
 if [ "$status" -ne 124 ]; then
     echo "QEMU exited before timeout (exit $status):" >&2
@@ -101,6 +121,15 @@ case "$scenario" in
         fi
         cat "$log"
         echo "Preemptive RR & MLFQ scheduler test passed."
+        exit 0
+        ;;
+    mlfq)
+        if ! grep -q "MLFQ demo passed:" "$log" || grep -q 'ERROR' "$log"; then
+            echo "Unexpected MLFQ demo test output:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        echo "MLFQ demo test passed."
         exit 0
         ;;
     frames)

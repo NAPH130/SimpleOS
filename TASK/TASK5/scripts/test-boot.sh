@@ -33,6 +33,10 @@ case "$scenario" in
         image=$build_dir/tests/ipc-sync.img
         log=$build_dir/tests/ipc-sync.log
         ;;
+    spinlock|mutex|semaphore)
+        image=$build_dir/tests/$scenario.img
+        log=$build_dir/tests/$scenario-test.log
+        ;;
     ud|pf|df)
         image=$build_dir/tests/trap-$scenario.img
         log=$build_dir/tests/trap-$scenario.log
@@ -139,6 +143,41 @@ case "$scenario" in
         fi
         cat "$log"
         echo "Ring 3 cross-process IPC sync test passed."
+        exit 0
+        ;;
+    spinlock)
+        if ! grep -q "SpinLock demo finished: shared_counter=111" "$log" || grep -q 'ERROR' "$log"; then
+            echo "Unexpected SpinLock test output:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        cat "$log"
+        echo "SpinLock standalone test passed."
+        exit 0
+        ;;
+    mutex)
+        if ! grep -q "Mutex demo (no lock):" "$log" \
+            || ! grep -q "Mutex demo (with lock): account_a=950 account_b=1050" "$log" \
+            || grep -q "Mutex demo (no lock): account_a=950 account_b=1050" "$log" \
+            || grep -q 'ERROR' "$log"; then
+            echo "Unexpected Mutex test output:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        cat "$log"
+        echo "Mutex standalone test passed."
+        exit 0
+        ;;
+    semaphore)
+        if ! grep -q "Semaphore demo (no limit): peak_parked=4/2" "$log" \
+            || ! grep -q "Semaphore demo (with semaphore): peak_parked=2/2, free_spots=2" "$log" \
+            || grep -q 'ERROR' "$log"; then
+            echo "Unexpected Semaphore test output:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        cat "$log"
+        echo "Semaphore standalone test passed."
         exit 0
         ;;
     frames)

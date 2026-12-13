@@ -56,6 +56,9 @@ FS_TEST_OBJECT := $(BUILD)/tests/fs/fs_elf_test.o
 FS_TEST_ELF := $(BUILD)/tests/fs-elf.elf
 FS_TEST_IMG := $(BUILD)/tests/fs-elf.img
 FS_FAT32_IMG := $(BUILD)/tests/fat32.img
+FAT32_DEMO_OBJECT := $(BUILD)/tests/fs/fat32_test.o
+FAT32_DEMO_ELF := $(BUILD)/tests/fat32-demo.elf
+FAT32_DEMO_IMG := $(BUILD)/tests/fat32-demo.img
 FS_USER_NAMES := hello worker memtest fault longrun sync
 FS_USER_ELFS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/%.elf)
 FS_USER_OBJECTS := $(FS_USER_NAMES:%=$(BUILD)/tests/fs/elf_%.o)
@@ -72,7 +75,7 @@ TRAP_TEST_ELFS := $(TRAP_TESTS:%=$(BUILD)/tests/trap-%.elf)
 TRAP_TEST_IMGS := $(TRAP_TEST_ELFS:.elf=.img)
 TRAP_TEST_TARGETS := $(addprefix test-,$(TRAP_TESTS))
 
-.PHONY: all build run run-verify test test-console test-boot test-frames test-verify test-fs \
+.PHONY: all build run run-verify test test-console test-boot test-frames test-verify test-fs test-fat32 \
     $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) $(SYNC_TEST_TARGETS) clean
 all: build
 build: $(IMAGE)
@@ -129,7 +132,7 @@ $(BUILD)/user/%.o: src/user/%.cpp
 -include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(SCHED_USER_OBJECTS:.o=.d) \
     $(SCHED_TEST_OBJECTS:.o=.d) $(IPC_USER_OBJECTS:.o=.d) \
     $(SYNC_TEST_OBJECT:.o=.d) $(IPC_SYNC_TEST_OBJECT:.o=.d) \
-    $(FS_TEST_OBJECT:.o=.d) $(FS_USER_OBJECTS:.o=.d) \
+    $(FS_TEST_OBJECT:.o=.d) $(FAT32_DEMO_OBJECT:.o=.d) $(FS_USER_OBJECTS:.o=.d) \
     $(FRAME_TEST_OBJECT:.o=.d) $(VERIFY_TEST_OBJECT:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
 
 $(BUILD)/tests/fs/%.elf: $(BUILD)/tests/fs/elf_%.o $(BUILD)/user/syscall.o tests/fs/elf_user.ld Makefile
@@ -155,10 +158,11 @@ $(SCHED_TEST_ELFS): $(BUILD)/tests/sched-%.elf: $(filter-out $(BUILD)/kernel/mai
 $(SYNC_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(SYNC_TEST_OBJECT)
 $(IPC_SYNC_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(IPC_SYNC_TEST_OBJECT) $(BUILD)/tests/sync/ipc_user_blob.o
 $(FS_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FS_TEST_OBJECT)
+$(FAT32_DEMO_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FAT32_DEMO_OBJECT)
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
 $(VERIFY_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(VERIFY_TEST_OBJECT)
 $(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
-$(BUILD)/kernel.elf $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF) $(IPC_SYNC_TEST_ELF) $(FS_TEST_ELF) $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
+$(BUILD)/kernel.elf $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF) $(IPC_SYNC_TEST_ELF) $(FS_TEST_ELF) $(FAT32_DEMO_ELF) $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 $(IMAGE): $(BUILD)/kernel.elf
@@ -166,10 +170,11 @@ $(SCHED_TEST_IMGS): $(BUILD)/tests/sched-%.img: $(BUILD)/tests/sched-%.elf
 $(SYNC_TEST_IMG): $(SYNC_TEST_ELF)
 $(IPC_SYNC_TEST_IMG): $(IPC_SYNC_TEST_ELF)
 $(FS_TEST_IMG): $(FS_TEST_ELF)
+$(FAT32_DEMO_IMG): $(FAT32_DEMO_ELF)
 $(FRAME_TEST_IMG): $(FRAME_TEST_ELF)
 $(VERIFY_TEST_IMG): $(VERIFY_TEST_ELF)
 $(TRAP_TEST_IMGS): $(BUILD)/tests/trap-%.img: $(BUILD)/tests/trap-%.elf
-$(IMAGE) $(SCHED_TEST_IMGS) $(SYNC_TEST_IMG) $(IPC_SYNC_TEST_IMG) $(FS_TEST_IMG) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
+$(IMAGE) $(SCHED_TEST_IMGS) $(SYNC_TEST_IMG) $(IPC_SYNC_TEST_IMG) $(FS_TEST_IMG) $(FAT32_DEMO_IMG) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
 	python3 scripts/make-boot-img.py $(STAGE1_BIN) $(STAGE2_BIN) $(filter %.elf,$^) $@
 
 $(DISK_IMAGE): $(FS_FAT32_IMG)
@@ -215,10 +220,13 @@ test-ipc-sync: $(IPC_SYNC_TEST_IMG)
 test-fs: $(FS_TEST_IMG) $(FS_FAT32_IMG)
 	sh scripts/test-boot.sh fs $(BUILD)
 
+test-fat32: $(FAT32_DEMO_IMG) $(FS_FAT32_IMG)
+	sh scripts/test-boot.sh fat32 $(BUILD)
+
 $(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.img
 	sh scripts/test-boot.sh $* $(BUILD)
 
-test: test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) $(SYNC_TEST_TARGETS) test-fs
+test: test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS) $(SCHED_TEST_TARGETS) $(SYNC_TEST_TARGETS) test-fs test-fat32
 
 clean:
 	rm -rf $(BUILD)

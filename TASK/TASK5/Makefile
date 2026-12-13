@@ -45,7 +45,12 @@ SYNC_TEST_IMG := $(BUILD)/tests/sync.img
 IPC_SYNC_TEST_OBJECT := $(BUILD)/tests/sync/ipc_sync_test.o
 IPC_SYNC_TEST_ELF := $(BUILD)/tests/ipc-sync.elf
 IPC_SYNC_TEST_IMG := $(BUILD)/tests/ipc-sync.img
-SYNC_TEST_TARGETS := test-sync test-ipc-sync
+SYNC_LOCK_TESTS := spinlock mutex semaphore
+SYNC_LOCK_TEST_OBJECTS := $(SYNC_LOCK_TESTS:%=$(BUILD)/tests/sync/%_test.o)
+SYNC_LOCK_TEST_ELFS := $(SYNC_LOCK_TESTS:%=$(BUILD)/tests/%.elf)
+SYNC_LOCK_TEST_IMGS := $(SYNC_LOCK_TESTS:%=$(BUILD)/tests/%.img)
+SYNC_LOCK_TEST_TARGETS := $(addprefix test-,$(SYNC_LOCK_TESTS))
+SYNC_TEST_TARGETS := test-sync test-ipc-sync $(SYNC_LOCK_TEST_TARGETS)
 
 FRAME_TEST_OBJECT := $(BUILD)/tests/mm/frames_test.o
 FRAME_TEST_ELF := $(BUILD)/tests/frames.elf
@@ -111,7 +116,7 @@ $(BUILD)/user/%.o: src/user/%.cpp
 
 -include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(SCHED_USER_OBJECTS:.o=.d) \
     $(SCHED_TEST_OBJECTS:.o=.d) $(IPC_USER_OBJECTS:.o=.d) \
-    $(SYNC_TEST_OBJECT:.o=.d) $(IPC_SYNC_TEST_OBJECT:.o=.d) \
+    $(SYNC_TEST_OBJECT:.o=.d) $(IPC_SYNC_TEST_OBJECT:.o=.d) $(SYNC_LOCK_TEST_OBJECTS:.o=.d) \
     $(FRAME_TEST_OBJECT:.o=.d) $(VERIFY_TEST_OBJECT:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
 
 $(BUILD)/tests/scheduler/sched_user.bin: $(SCHED_USER_OBJECTS) tests/scheduler/sched_user.ld Makefile
@@ -130,20 +135,22 @@ $(BUILD)/kernel.elf: $(OBJECTS)
 $(SCHED_TEST_ELFS): $(BUILD)/tests/sched-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/scheduler/%_test.o $(BUILD)/tests/scheduler/sched_user_blob.o
 $(SYNC_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(SYNC_TEST_OBJECT)
 $(IPC_SYNC_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(IPC_SYNC_TEST_OBJECT) $(BUILD)/tests/sync/ipc_user_blob.o
+$(SYNC_LOCK_TEST_ELFS): $(BUILD)/tests/%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/sync/%_test.o
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
 $(VERIFY_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(VERIFY_TEST_OBJECT)
 $(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
-$(BUILD)/kernel.elf $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF) $(IPC_SYNC_TEST_ELF) $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
+$(BUILD)/kernel.elf $(SCHED_TEST_ELFS) $(SYNC_TEST_ELF) $(IPC_SYNC_TEST_ELF) $(SYNC_LOCK_TEST_ELFS) $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 $(IMAGE): $(BUILD)/kernel.elf
 $(SCHED_TEST_IMGS): $(BUILD)/tests/sched-%.img: $(BUILD)/tests/sched-%.elf
 $(SYNC_TEST_IMG): $(SYNC_TEST_ELF)
 $(IPC_SYNC_TEST_IMG): $(IPC_SYNC_TEST_ELF)
+$(SYNC_LOCK_TEST_IMGS): $(BUILD)/tests/%.img: $(BUILD)/tests/%.elf
 $(FRAME_TEST_IMG): $(FRAME_TEST_ELF)
 $(VERIFY_TEST_IMG): $(VERIFY_TEST_ELF)
 $(TRAP_TEST_IMGS): $(BUILD)/tests/trap-%.img: $(BUILD)/tests/trap-%.elf
-$(IMAGE) $(SCHED_TEST_IMGS) $(SYNC_TEST_IMG) $(IPC_SYNC_TEST_IMG) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
+$(IMAGE) $(SCHED_TEST_IMGS) $(SYNC_TEST_IMG) $(IPC_SYNC_TEST_IMG) $(SYNC_LOCK_TEST_IMGS) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
 	python3 scripts/make-boot-img.py $(STAGE1_BIN) $(STAGE2_BIN) $(filter %.elf,$^) $@
 
 run: build
@@ -181,6 +188,9 @@ test-sync: $(SYNC_TEST_IMG)
 
 test-ipc-sync: $(IPC_SYNC_TEST_IMG)
 	sh scripts/test-boot.sh ipc-sync $(BUILD)
+
+$(SYNC_LOCK_TEST_TARGETS): test-%: $(BUILD)/tests/%.img
+	sh scripts/test-boot.sh $* $(BUILD)
 
 $(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.img
 	sh scripts/test-boot.sh $* $(BUILD)

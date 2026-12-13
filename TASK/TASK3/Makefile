@@ -32,13 +32,16 @@ FRAME_TEST_IMG := $(BUILD)/tests/frames.img
 VERIFY_TEST_OBJECT := $(BUILD)/tests/mm/memory_verify_test.o
 VERIFY_TEST_ELF := $(BUILD)/tests/memory-verify.elf
 VERIFY_TEST_IMG := $(BUILD)/tests/memory-verify.img
+MM_TEST_OBJECT := $(BUILD)/tests/mm/mm_test.o
+MM_TEST_ELF := $(BUILD)/tests/mm.elf
+MM_TEST_IMG := $(BUILD)/tests/mm.img
 TRAP_TESTS := ud pf df
 TRAP_TEST_OBJECTS := $(TRAP_TESTS:%=$(BUILD)/tests/trap/%_test.o)
 TRAP_TEST_ELFS := $(TRAP_TESTS:%=$(BUILD)/tests/trap-%.elf)
 TRAP_TEST_IMGS := $(TRAP_TEST_ELFS:.elf=.img)
 TRAP_TEST_TARGETS := $(addprefix test-,$(TRAP_TESTS))
 
-.PHONY: all build run run-verify test test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS) clean
+.PHONY: all build run run-verify test test-console test-boot test-frames test-verify test-mm $(TRAP_TEST_TARGETS) clean
 all: build
 build: $(IMAGE)
 
@@ -76,20 +79,22 @@ $(BUILD)/tests/%_test.o: tests/%_test.cpp
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 -include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(FRAME_TEST_OBJECT:.o=.d) \
-    $(VERIFY_TEST_OBJECT:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
+    $(VERIFY_TEST_OBJECT:.o=.d) $(MM_TEST_OBJECT:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
 
 $(BUILD)/kernel.elf: $(OBJECTS)
 $(FRAME_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(FRAME_TEST_OBJECT)
 $(VERIFY_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(VERIFY_TEST_OBJECT)
+$(MM_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(MM_TEST_OBJECT)
 $(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
-$(BUILD)/kernel.elf $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
+$(BUILD)/kernel.elf $(FRAME_TEST_ELF) $(VERIFY_TEST_ELF) $(MM_TEST_ELF) $(TRAP_TEST_ELFS): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 $(IMAGE): $(BUILD)/kernel.elf
 $(FRAME_TEST_IMG): $(FRAME_TEST_ELF)
 $(VERIFY_TEST_IMG): $(VERIFY_TEST_ELF)
+$(MM_TEST_IMG): $(MM_TEST_ELF)
 $(TRAP_TEST_IMGS): $(BUILD)/tests/trap-%.img: $(BUILD)/tests/trap-%.elf
-$(IMAGE) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
+$(IMAGE) $(FRAME_TEST_IMG) $(VERIFY_TEST_IMG) $(MM_TEST_IMG) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
 	python3 scripts/make-boot-img.py $(STAGE1_BIN) $(STAGE2_BIN) $(filter %.elf,$^) $@
 
 run: build
@@ -116,10 +121,13 @@ test-frames: $(FRAME_TEST_IMG)
 test-verify: $(VERIFY_TEST_IMG)
 	sh scripts/test-boot.sh verify $(BUILD)
 
+test-mm: $(MM_TEST_IMG)
+	sh scripts/test-boot.sh mm $(BUILD)
+
 $(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.img
 	sh scripts/test-boot.sh $* $(BUILD)
 
-test: test-console test-boot test-frames test-verify $(TRAP_TEST_TARGETS)
+test: test-console test-boot test-frames test-verify test-mm $(TRAP_TEST_TARGETS)
 
 clean:
 	rm -rf $(BUILD)

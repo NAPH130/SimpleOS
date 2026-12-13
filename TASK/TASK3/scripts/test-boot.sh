@@ -17,6 +17,10 @@ case "$scenario" in
         image=$build_dir/tests/memory-verify.img
         log=$build_dir/tests/memory-verify.log
         ;;
+    mm)
+        image=$build_dir/tests/mm.img
+        log=$build_dir/tests/mm-test.log
+        ;;
     ud|pf|df)
         image=$build_dir/tests/trap-$scenario.img
         log=$build_dir/tests/trap-$scenario.log
@@ -104,6 +108,18 @@ case "$scenario" in
         fi
         cat "$log"
         echo "Memory module comprehensive verification passed."
+        exit 0
+        ;;
+    mm)
+        if ! grep -q "Space A read=111, Space B read=222" "$log" \
+            || ! grep -q "Memory demo passed:" "$log" \
+            || grep -q 'ERROR' "$log"; then
+            echo "Unexpected memory demo test output:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        cat "$log"
+        echo "Memory demo test passed."
         exit 0
         ;;
 esac

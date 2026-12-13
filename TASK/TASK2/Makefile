@@ -31,7 +31,11 @@ TRAP_TEST_ELFS := $(TRAP_TESTS:%=$(BUILD)/tests/trap-%.elf)
 TRAP_TEST_IMGS := $(TRAP_TEST_ELFS:.elf=.img)
 TRAP_TEST_TARGETS := $(addprefix test-,$(TRAP_TESTS))
 
-.PHONY: all build run test test-console test-boot $(TRAP_TEST_TARGETS) clean
+HELLO_TEST_OBJECT := $(BUILD)/tests/hello/hello_test.o
+HELLO_TEST_ELF := $(BUILD)/tests/hello.elf
+HELLO_TEST_IMG := $(BUILD)/tests/hello.img
+
+.PHONY: all build run test test-console test-boot test-hello $(TRAP_TEST_TARGETS) clean
 all: build
 build: $(IMAGE)
 
@@ -68,16 +72,18 @@ $(BUILD)/tests/%_test.o: tests/%_test.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
--include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d)
+-include $(BUILD)/boot/stage2.d $(OBJECTS:.o=.d) $(TRAP_TEST_OBJECTS:.o=.d) $(HELLO_TEST_OBJECT:.o=.d)
 
 $(BUILD)/kernel.elf: $(OBJECTS)
 $(TRAP_TEST_ELFS): $(BUILD)/tests/trap-%.elf: $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(BUILD)/tests/trap/%_test.o
-$(BUILD)/kernel.elf $(TRAP_TEST_ELFS): linker.ld Makefile
+$(HELLO_TEST_ELF): $(filter-out $(BUILD)/kernel/main.o,$(OBJECTS)) $(HELLO_TEST_OBJECT)
+$(BUILD)/kernel.elf $(TRAP_TEST_ELFS) $(HELLO_TEST_ELF): linker.ld Makefile
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T linker.ld $(filter %.o,$^) -o $@
 
 $(IMAGE): $(BUILD)/kernel.elf
 $(TRAP_TEST_IMGS): $(BUILD)/tests/trap-%.img: $(BUILD)/tests/trap-%.elf
-$(IMAGE) $(TRAP_TEST_IMGS): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
+$(HELLO_TEST_IMG): $(HELLO_TEST_ELF)
+$(IMAGE) $(TRAP_TEST_IMGS) $(HELLO_TEST_IMG): $(STAGE1_BIN) $(STAGE2_BIN) scripts/make-boot-img.py Makefile
 	python3 scripts/make-boot-img.py $(STAGE1_BIN) $(STAGE2_BIN) $(filter %.elf,$^) $@
 
 run: build
@@ -94,10 +100,13 @@ test-console: $(BUILD)/tests/console_test
 test-boot: build
 	sh scripts/test-boot.sh boot $(BUILD)
 
+test-hello: $(HELLO_TEST_IMG)
+	sh scripts/test-boot.sh hello $(BUILD)
+
 $(TRAP_TEST_TARGETS): test-%: $(BUILD)/tests/trap-%.img
 	sh scripts/test-boot.sh $* $(BUILD)
 
-test: test-console test-boot $(TRAP_TEST_TARGETS)
+test: test-console test-boot test-hello $(TRAP_TEST_TARGETS)
 
 clean:
 	rm -rf $(BUILD)

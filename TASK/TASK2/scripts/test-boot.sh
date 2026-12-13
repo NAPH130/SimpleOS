@@ -9,6 +9,10 @@ case "$scenario" in
         image=$build_dir/simpleos-minimal.img
         log=$build_dir/boot-test.log
         ;;
+    hello)
+        image=$build_dir/tests/hello.img
+        log=$build_dir/tests/hello-test.log
+        ;;
     ud|pf|df)
         image=$build_dir/tests/trap-$scenario.img
         log=$build_dir/tests/trap-$scenario.log
@@ -30,6 +34,17 @@ if [ "$status" -ne 124 ]; then
     echo "QEMU exited before timeout (exit $status):" >&2
     if [ -f "$log" ]; then cat "$log" >&2; fi
     exit 1
+fi
+
+if [ "$scenario" = hello ]; then
+    if ! grep -q "Hello World" "$log" || grep -q 'ERROR' "$log"; then
+        echo "Unexpected Hello World test output:" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+    cat "$log"
+    echo "Hello World test passed."
+    exit 0
 fi
 
 if [ "$scenario" != boot ]; then
